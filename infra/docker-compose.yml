@@ -1,0 +1,68 @@
+# Symlinked / mirrored stack configuration
+# Run from repository root: docker compose up --build
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dor_dev_password}
+      POSTGRES_DB: dor
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dor -d dor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "6379:6379"
+
+  api:
+    build: ../services/api
+    environment:
+      DATABASE_URL: postgresql+psycopg2://dor:${POSTGRES_PASSWORD:-dor_dev_password}@postgres:5432/dor
+      REDIS_URL: redis://redis:6379/0
+      RUN_EMBEDDED_SCHEDULER: "false"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    volumes:
+      - uploads:/data/uploads
+    ports:
+      - "8000:8000"
+
+  worker:
+    build:
+      context: ../services
+      dockerfile: workers/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg2://dor:${POSTGRES_PASSWORD:-dor_dev_password}@postgres:5432/dor
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api: { condition: service_healthy }
+    volumes:
+      - uploads:/data/uploads
+
+  web:
+    build:
+      context: ../apps/web
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+    depends_on:
+      api: { condition: service_healthy }
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
+  uploads:

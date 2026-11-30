@@ -1,0 +1,17 @@
+node_modules
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+services/api/dor.db*
+services/api/uploads/
+.env
+.env.local
+**/.env
+**/.env.local
+.next/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.expo/
+.DS_Store

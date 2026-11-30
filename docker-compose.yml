@@ -1,0 +1,86 @@
+# Production-like stack: pgvector Postgres, Redis, API, background worker, web, nginx edge proxy.
+#   POSTGRES_PASSWORD=... docker compose up --build
+# Web:  http://app.localhost    API: http://api.localhost    (browsers resolve *.localhost to 127.0.0.1)
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: dor
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dor -d dor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./services/api
+    env_file:
+      - path: ./services/api/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg2://dor:${POSTGRES_PASSWORD}@postgres:5432/dor
+      REDIS_URL: redis://redis:6379/0
+      RUN_EMBEDDED_SCHEDULER: "false"
+      USE_PGVECTOR: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://app.localhost,http://localhost:3000}
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    volumes:
+      - uploads:/data/uploads
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    build:
+      context: ./services
+      dockerfile: workers/Dockerfile
+    env_file:
+      - path: ./services/api/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg2://dor:${POSTGRES_PASSWORD}@postgres:5432/dor
+      REDIS_URL: redis://redis:6379/0
+      USE_PGVECTOR: "true"
+    depends_on:
+      api: { condition: service_healthy }
+    volumes:
+      - uploads:/data/uploads
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://api.localhost}
+    depends_on:
+      api: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_started }
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/dor-api-proxy.conf:/etc/nginx/dor-api-proxy.conf:ro
+    ports:
+      - "80:80"
+
+volumes:
+  pgdata:
+  uploads:
