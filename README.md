@@ -6,16 +6,14 @@
 ## Screenshots
 
 <p align="center">
-	<img src="docs/screenshots/parent-home.png" alt="DOR parent home with check-in, SOS, medicines, and family updates" width="49%" />
-	<img src="docs/screenshots/child-today.png" alt="DOR child dashboard with Family Pulse and Ask DOR" width="49%" />
+  <img src="docs/screenshots/parent-home.png" alt="DOR parent home with check-in, SOS, medicines, and family updates" width="70%" />
 </p>
-<p align="center"><em>Parent home</em> &nbsp; · &nbsp; <em>Family Pulse</em></p>
+<p align="center"><em>Parent home</em></p>
 
 <p align="center">
-	<img src="docs/screenshots/parent-voice.png" alt="Family Voice Alarm settings and upcoming reminders" width="49%" />
-	<img src="docs/screenshots/m-home.png" alt="DOR parent mobile app home screen" width="24%" />
+  <img src="docs/screenshots/child-today.png" alt="DOR child dashboard with Family Pulse and Ask DOR" width="70%" />
 </p>
-<p align="center"><em>Family Voice Alarm</em> &nbsp; · &nbsp; <em>Parent mobile app</em></p>
+<p align="center"><em>Family Pulse</em></p>
 
 ## What's in the box
 
