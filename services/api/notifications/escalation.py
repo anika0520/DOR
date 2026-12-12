@@ -15,7 +15,7 @@ from config import settings
 from database import SessionLocal
 from notifications.push import PushMessage, send_push_to_users
 from notifications.service import family_user_ids, notify_users
-from notifications.sms import get_sms_provider
+from notifications.sms import ConsoleSmsProvider, get_sms_provider
 from timeline import add_timeline_event
 from timeutil import format_local, utcnow
 
@@ -199,7 +199,7 @@ def dispatch_sos_alert(alert_id: str) -> None:
         recipients = get_sos_recipients(db, alert)
 
         member_ids = [r.user_id for r in recipients if r.user_id]
-        send_push_to_users(
+        push_sent = send_push_to_users(
             member_ids,
             PushMessage(
                 title="Emergency SOS",
@@ -210,9 +210,11 @@ def dispatch_sos_alert(alert_id: str) -> None:
         )
 
         sms = get_sms_provider()
-        wa_sent = 0
+        sms_live = not isinstance(sms, ConsoleSmsProvider)
+        wa_sent = sms_sent = 0
         for recipient in recipients:
-            sms.send(recipient.phone, text[:320])
+            if sms.send(recipient.phone, text[:320]) and sms_live:
+                sms_sent += 1
             if send_whatsapp(recipient.phone, text):
                 wa_sent += 1
 
@@ -220,6 +222,13 @@ def dispatch_sos_alert(alert_id: str) -> None:
         if wa_sent:
             alert.whatsapp_sent_at = utcnow()
         db.commit()
+
+        total = len(recipients)
+        parts = [f"In-app alert to {len(member_ids)} family member(s)"]
+        parts.append(f"push attempted on {push_sent} registered device(s)" if push_sent else "no registered push devices")
+        parts.append(f"SMS sent to {sms_sent} of {total}" if sms_live else "SMS not configured")
+        parts.append(f"WhatsApp sent to {wa_sent} of {total}" if whatsapp_configured() else "WhatsApp not configured")
+        _log_update(db, alert, "DELIVERY", "; ".join(parts) + ". DOR does not contact 112/ambulance services.")
     except Exception:
         logger.exception("SOS dispatch failed for %s", alert_id)
         db.rollback()
@@ -237,6 +246,7 @@ def escalate_unacknowledged_sos(db: Session, now: Optional[datetime.datetime] = 
             models.SOSAlert.status == models.SOSStatus.ACTIVE.value,
             models.SOSAlert.created_at <= cutoff,
             models.SOSAlert.ivr_called_at.is_(None),
+            models.SOSAlert.is_drill == False,  # noqa: E712
         )
         .all()
     )
@@ -263,6 +273,7 @@ def escalate_unacknowledged_sos(db: Session, now: Optional[datetime.datetime] = 
             if voice_configured()
             else "No one acknowledged in time. Voice provider not configured, so IVR calls were logged only."
         )
+        _log_update(db, alert, "ESCALATION", detail)
         add_timeline_event(db, alert.family_id, "EMERGENCY", "SOS escalated: IVR calls triggered", detail, "CRITICAL")
         notify_users(
             db,
@@ -276,4 +287,56 @@ def escalate_unacknowledged_sos(db: Session, now: Optional[datetime.datetime] = 
         )
         events.publish(alert.family_id, events.SOS_ESCALATED, {"alert_id": alert.id, "calls": calls})
         escalated += 1
+
+    escalated += _escalate_stalled_responders(db, now)
     return escalated
+
+
+def _log_update(db: Session, alert: models.SOSAlert, kind: str, message: str) -> None:
+    db.add(models.SOSUpdate(alert_id=alert.id, family_id=alert.family_id, kind=kind, status=alert.status, message=message))
+    db.commit()
+
+
+def _escalate_stalled_responders(db: Session, now: datetime.datetime) -> int:
+    """A responder who was assigned but has not started within the window: tell the family to reassign."""
+    cutoff = now - datetime.timedelta(minutes=settings.sos_escalation_minutes)
+    stalled = (
+        db.query(models.SOSAlert)
+        .filter(
+            models.SOSAlert.status == models.SOSStatus.RESPONDER_ASSIGNED.value,
+            models.SOSAlert.responder_assigned_at <= cutoff,
+            models.SOSAlert.is_drill == False,  # noqa: E712
+        )
+        .all()
+    )
+    count = 0
+    for alert in stalled:
+        already = (
+            db.query(models.SOSUpdate.id)
+            .filter(
+                models.SOSUpdate.alert_id == alert.id,
+                models.SOSUpdate.kind == "ESCALATION",
+                models.SOSUpdate.created_at >= alert.responder_assigned_at,
+            )
+            .first()
+        )
+        if already:
+            continue
+        detail = (
+            f"{alert.responder_name} has not confirmed they are on the way after "
+            f"{settings.sos_escalation_minutes} minutes. Please call them or assign someone else."
+        )
+        _log_update(db, alert, "ESCALATION", detail)
+        notify_users(
+            db,
+            alert.family_id,
+            family_user_ids(db, alert.family_id, exclude=[alert.triggered_by] if alert.triggered_by else []),
+            kind="SOS",
+            title="Responder has not started",
+            body=detail,
+            severity="CRITICAL",
+            high_priority=True,
+        )
+        events.publish(alert.family_id, events.SOS_ESCALATED, {"alert_id": alert.id, "stage": "responder"})
+        count += 1
+    return count

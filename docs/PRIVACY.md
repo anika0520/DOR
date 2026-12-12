@@ -23,8 +23,11 @@ Parents can temporarily freeze all data sharing to remote family members with a 
 
 ### 4. No Hidden Surveillance
 - No covert camera streaming or audio eavesdropping.
-- Microphone recording only activates on explicit user tap-to-talk in the Voice Recorder.
-- GPS location is only polled when the parent enables location sharing or triggers an emergency SOS.
+- Microphone recording only activates on explicit user tap-to-talk (Ask DOR, voice notes, Family Voice recording).
+- **Family Voice:** a voice is recorded only by its owner after explicit, versioned consent; recordings are encrypted at rest, audible only to the owner and parents, and erased (server, provider and phone cache) when consent is withdrawn. Custom voice synthesis is off unless separately enabled and separately consented to. See [FAMILY_VOICE.md](FAMILY_VOICE.md).
+- **Location** is the parent's own switch (Parent Mode → Display & language, or the phone's Settings screen). Off by default for new parents; turning it off erases the stored position and the server refuses further reports. Children can set the *home area* but can never switch sharing on. Position is only read while DOR is open (no background tracking); SOS asks separately each time.
+- **"Active today"** is a soft signal from any parent interaction (opening DOR, a dose, a message, a check-in, a reading). It carries no location and no duration, and disappears for a child whose sharing is fully paused.
+- **Health readings** follow the HEALTH permission: paused HEALTH hides readings, trend alerts, their timeline entries and their notifications.
 
 ---
 

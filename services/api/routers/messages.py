@@ -6,12 +6,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+import activity
 import events
 import models
 import schemas
 from config import settings
 from deps import FamilyContext, family_ctx
 from notifications.service import family_user_ids, notify_users
+from timeline import add_timeline_event
 
 router = APIRouter(tags=["messages"])
 
@@ -60,6 +62,7 @@ def _sender(ctx: FamilyContext) -> models.User:
 
 def _announce(db: Session, ctx: FamilyContext, row: models.FamilyMessage, preview: str) -> None:
     sender = ctx.user
+    activity.touch(db, ctx.family_id, sender, "Sent a message")
     events.publish(
         ctx.family_id,
         events.MESSAGE_CREATED,
@@ -87,19 +90,74 @@ def list_messages(limit: int = Query(50, ge=1, le=200), ctx: FamilyContext = Dep
     return [_to_response(r) for r in reversed(rows)]
 
 
+def _existing(ctx: FamilyContext, sender_id: str, client_id: Optional[str]) -> Optional[models.FamilyMessage]:
+    if not client_id:
+        return None
+    return (
+        ctx.db.query(models.FamilyMessage)
+        .filter(
+            models.FamilyMessage.family_id == ctx.family_id,
+            models.FamilyMessage.sender_id == sender_id,
+            models.FamilyMessage.client_id == client_id,
+        )
+        .first()
+    )
+
+
 @router.post("/family/{family_id}/messages", response_model=schemas.FamilyMessageResponse, status_code=201)
 def send_text_message(req: schemas.FamilyMessageCreate, ctx: FamilyContext = Depends(family_ctx)):
     sender = _sender(ctx)
+    duplicate = _existing(ctx, sender.id, req.client_id)
+    if duplicate:
+        return _to_response(duplicate)
     row = models.FamilyMessage(
         family_id=ctx.family_id,
         sender_id=sender.id,
         message_type=models.MessageType.TEXT.value,
         content=req.content.strip(),
+        client_id=req.client_id,
     )
     ctx.db.add(row)
     ctx.db.commit()
     ctx.db.refresh(row)
     _announce(ctx.db, ctx, row, row.content[:120])
+    return _to_response(row)
+
+
+@router.post("/family/{family_id}/presence", response_model=schemas.FamilyMessageResponse, status_code=201)
+def send_presence(req: schemas.PresenceCreate, ctx: FamilyContext = Depends(family_ctx)):
+    """A small moment of warmth ("Thinking of you, Maa") that shows up prominently for the recipient."""
+    sender = _sender(ctx)
+    duplicate = _existing(ctx, sender.id, req.client_id)
+    if duplicate:
+        return _to_response(duplicate)
+    row = models.FamilyMessage(
+        family_id=ctx.family_id,
+        sender_id=sender.id,
+        message_type=models.MessageType.PRESENCE.value,
+        content=req.content.strip(),
+        client_id=req.client_id,
+    )
+    ctx.db.add(row)
+    ctx.db.commit()
+    ctx.db.refresh(row)
+    first = sender.name.split()[0]
+    activity.touch(ctx.db, ctx.family_id, sender, "Sent love")
+    add_timeline_event(ctx.db, ctx.family_id, "MESSAGE", f"{first} sent presence", row.content, "INFO", sender.id)
+    events.publish(
+        ctx.family_id,
+        events.MESSAGE_CREATED,
+        {"message_id": row.id, "sender_id": sender.id, "sender_name": sender.name, "message_type": row.message_type},
+    )
+    notify_users(
+        ctx.db,
+        ctx.family_id,
+        family_user_ids(ctx.db, ctx.family_id, exclude=[sender.id]),
+        kind="PRESENCE",
+        title=f"{first} is thinking of you",
+        body=row.content,
+        high_priority=True,
+    )
     return _to_response(row)
 
 

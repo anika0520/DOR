@@ -213,3 +213,58 @@ Accepts `.m4a` or `.wav` audio upload and returns transcribed text.
 
 ### `WS /ws/family/{family_id}?token={token}`
 Bi-directional WebSocket connection for instant event broadcasting (`SOS_TRIGGERED`, `DOSE_LOGGED`, `LOCATION_UPDATED`).
+
+---
+
+## 10. Family Voice Alarm
+
+All paths are under `/family/{family_id}` and require a family member's token.
+
+| Method & path | Who | Purpose |
+|---|---|---|
+| `GET /voice/capabilities` | member | Consent statement + version, phrase scripts, whether synthesis is available |
+| `GET /voice/profiles` | member | Voice profiles; `audio_url` only for the owner and parents |
+| `POST /voice/profiles` | voice owner | Create **your own** profile. Body: `display_name`, `relationship_label?`, `address_term?`, `consent: {agreed: true, statement_version}` |
+| `PATCH /voice/profiles/{id}` | owner / parent | Rename; parents may set `is_active` |
+| `DELETE /voice/profiles/{id}` | owner / parent | Delete profile and erase all audio |
+| `POST /voice/profiles/{id}/revoke-consent` | owner | Withdraw consent: erase recordings, generated clips and provider voice |
+| `POST /voice/profiles/{id}/clips` | owner | Multipart `audio`, `kind` (`PHRASE`/`SAMPLE`), `phrase_key` (`MEDICATION`/`APPOINTMENT`/`FAMILY_REMINDER`/`CHECK_IN`), `transcript`. A new take replaces the old phrase |
+| `DELETE /voice/profiles/{id}/clips/{clip_id}` | owner / parent | Delete one recording |
+| `GET /voice/clips/{clip_id}/audio` | owner / parent | Decrypted audio, `no-store` |
+| `POST /voice/profiles/{id}/synthesis` / `DELETE` | owner | Enable (`{consent: true}`, 503 when not configured) / disable consented custom voice |
+| `GET` / `PUT /voice/alarm-settings` | parent | Per-parent settings: enabled, per-category voice and on/off, default voice, tone, vibrate, snooze, repeats, interval, escalation, quiet hours (PUT replaces the object) |
+| `GET /voice/alarm-plan?hours=48` | parent | Upcoming reminders with absolute `due_at`, message text, voice mode (`RECORDED`/`SYNTHESIZED`/`FALLBACK`), clip id and completion target |
+| `POST /voice/alarm-plan/render` | parent | `{key}` → audio of that planned reminder in the consented custom voice (409 when not applicable) |
+| `POST /voice/alarm-events` | parent | `{reminder_key, category, action, client_id}` — `FIRED`/`SNOOZED`/`DISMISSED`/`COMPLETED`/`ESCALATED`/`FALLBACK_USED`; idempotent per `client_id`; `ESCALATED` notifies children |
+| `GET /voice/alarm-events` | member | Recent alarm activity (medicine events hidden without medicine access) |
+| `GET` / `POST /reminders`, `POST /reminders/{id}/complete`, `DELETE /reminders/{id}` | member | Everyday family reminders (`NONE`/`DAILY`/`WEEKLY`) that ring on the parent's phone |
+
+Realtime events: `VOICE_CHANGED`, `VOICE_ALARM_EVENT`, `REMINDERS_CHANGED`. Migration: `alembic/versions/20261207_0003_family_voice_alarm.py`.
+
+---
+
+## 11. Wellbeing, refills, payments and help cards (migration `0004`)
+
+All paths are under `/family/{family_id}`.
+
+| Method & path | Who | Purpose |
+|---|---|---|
+| `GET /vitals?kind&days=30` | HEALTH read | Readings (BP, sugar, weight) with `flag` (`HIGH`/`LOW`) and a display `label` |
+| `GET /vitals/summary` | HEALTH read | Latest per kind, count this week, trend `alerts`, disclaimer |
+| `POST /vitals` | HEALTH write | `{kind, systolic+diastolic \| value, context?, measured_at?, client_id?}`; idempotent per `client_id`; future times rejected. Repeated out-of-range readings notify children who can see HEALTH |
+| `DELETE /vitals/{id}` | parent or whoever logged it | Remove a reading |
+| `POST /presence/heartbeat` | member | Parent opened DOR → "Active today". No location, no duration. Any parent action (dose, check-in, message, Ask DOR, alarm answered, vitals) also counts |
+| `PUT /location/sharing` | that parent only | `{enabled}`. Off clears the stored position and makes `POST /location` return 409; audited as `LOCATION_SHARING_ON/OFF` |
+| `POST /documents/ask` | DOCUMENTS read | `{question}` → `{found, answer, sources[], intent}`. Answers only from extracted fields; `found:false` never carries sources |
+| `GET /documents/{id}/medication-diff` | DOCUMENTS + MEDICATIONS read | `start[]`, `continue[]` (with `changed`, strengths, timings), `stop[]` ("not on this prescription") |
+| `POST /documents/{id}/apply-medication-diff` | MEDICATIONS write | `{start: names, update: ids, stop: ids}` — only what was ticked; nothing is stopped implicitly |
+| `GET /refill/preview?medication_ids=a,b` | FINANCIAL read + MEDICATIONS | Pre-filled order (default: low stock): exact name, dosage, a month's quantity, matching prescription |
+| `POST /refill-orders` | FINANCIAL write + MEDICATIONS | `{medication_ids, quantities?, document_id?, note?, address?}` → `MEDICINE_DELIVERY` request with `order_items` and `document_id` |
+| `GET /helpers/today` | FINANCIAL read | `coming[]` (assigned / in progress / awaiting confirmation, helper name + phone) and unpaid `bills[]` |
+| `POST /service-requests/{id}/done` | parent or requester | "Work is done": completes and confirms in one step |
+| `POST /payment-requests` | FINANCIAL write | Parent adds a bill and asks children to pay (`PAYMENT_REQUEST` notification) |
+| `POST /service-requests/{id}/request-payment` | FINANCIAL write | Ask children to pay an existing request. Children pay with the existing `/pay` flow (Razorpay Checkout incl. UPI when keys are set; demo settlement otherwise) |
+
+`GET /timeline` now accepts `before` + `before_id` (cursor) and hides `HEALTH` events from people without HEALTH access. `GET /pulse` adds `activity` (hidden only when every module is paused for the viewer) and `vitals_alerts` (HEALTH access only). Realtime: `VITALS_LOGGED`.
+
+In demo mode the seeded Sharma family's timestamps are moved forward by whole days on every start (`seed.rebase_demo_dates`), so the demo never looks stale. Other families are never touched.

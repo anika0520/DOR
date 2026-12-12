@@ -1,6 +1,6 @@
 from typing import Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 import events
 import models
@@ -176,3 +176,52 @@ def pause_all(req: schemas.PauseAllRequest, ctx: FamilyContext = Depends(family_
     return schemas.PrivacyMatrixResponse(
         grantor_id=me.id, grantor_name=me.name, modules=MODULES, grantees=_matrix_for(ctx, me, _others(ctx, me))
     )
+
+
+_ACCESS_COPY = {
+    "ACCESS_DENIED": "was blocked from viewing",
+    "PERMISSION_UPDATED": "changed sharing",
+    "PRIVACY_PAUSE_ALL": "paused all sharing",
+    "PRIVACY_RESUME_ALL": "resumed sharing",
+    "DOCUMENT_VIEWED": "opened a document",
+    "DOCUMENT_DELETED": "deleted a document",
+    "MEDICATION_UPDATED": "changed a medication",
+    "PROVIDER_VERIFIED": "verified a provider",
+    "PROVIDER_UNVERIFIED": "removed provider verification",
+    "VOICE_CONSENT_GIVEN": "consented to share their voice",
+    "VOICE_CONSENT_REVOKED": "withdrew voice consent and erased recordings",
+    "VOICE_PROFILE_DELETED": "deleted a family voice",
+    "VOICE_CLIP_UPLOADED": "recorded a voice phrase",
+    "VOICE_CLIP_DELETED": "deleted a voice recording",
+    "VOICE_SYNTHESIS_ENABLED": "allowed custom voice synthesis",
+    "VOICE_SYNTHESIS_DISABLED": "turned off custom voice synthesis",
+    "LOCATION_SHARING_ON": "turned on location sharing",
+    "LOCATION_SHARING_OFF": "turned off location sharing",
+}
+
+
+@router.get("/family/{family_id}/privacy/access-log")
+def access_log(limit: int = Query(50, ge=1, le=200), ctx: FamilyContext = Depends(family_ctx)):
+    """Parents can review who accessed or changed their shared information."""
+    me = _require_parent(ctx)
+    rows = (
+        ctx.db.query(models.AuditLog)
+        .filter(models.AuditLog.family_id == ctx.family_id)
+        .order_by(models.AuditLog.timestamp.desc())
+        .limit(limit)
+        .all()
+    )
+    ids = {r.actor_id for r in rows if r.actor_id} | {r.target_user_id for r in rows if r.target_user_id}
+    names = {u.id: u.name for u in ctx.db.query(models.User).filter(models.User.id.in_(ids or [""])).all()}
+    return [
+        {
+            "id": r.id,
+            "action": r.action,
+            "summary": f"{names.get(r.actor_id, 'Someone') if r.actor_id != me.id else 'You'} {_ACCESS_COPY.get(r.action, r.action.replace('_', ' ').lower())}",
+            "detail": r.detail,
+            "actor_name": names.get(r.actor_id),
+            "target_name": names.get(r.target_user_id),
+            "timestamp": r.timestamp.isoformat() + "Z" if r.timestamp else None,
+        }
+        for r in rows
+    ]

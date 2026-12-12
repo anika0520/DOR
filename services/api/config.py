@@ -117,6 +117,15 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
     max_audio_mb: int = 5
 
+    # ── Family Voice Alarm ──────────────────────────────────────
+    # Recordings are encrypted at rest with this key (Fernet / AES). When unset a key is derived
+    # from SECRET_KEY; production should set a dedicated, separately rotated key.
+    voice_encryption_key: Optional[str] = None
+    # Custom voice synthesis (voice cloning) is OFF unless explicitly enabled AND a provider key exists.
+    voice_cloning_enabled: bool = False
+    max_voice_clip_mb: int = 3
+    max_voice_clips_per_profile: int = 24
+
     # ── Derived helpers ─────────────────────────────────────────
     @property
     def is_production(self) -> bool:

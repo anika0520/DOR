@@ -2,6 +2,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 
+import ai_tools
+import activity
 import schemas
 import speech
 from ai_engine import engine
@@ -38,13 +40,35 @@ def ai_chat(request: Request, req: schemas.AIChatRequest, ctx: FamilyContext = D
         session_id=req.session_id,
         language=req.language or (ctx.user.language_preference if ctx.user else None),
     )
+    activity.touch(ctx.db, ctx.family_id, ctx.user, "Talked to DOR")
     return schemas.AIChatResponse(
         response=result.response,
         actions_taken=result.actions,
+        pending_actions=[schemas.AIPendingActionResponse.model_validate(p) for p in result.pending],
+        sources=[schemas.AISource(**src) for src in result.sources],
         context_used=result.context,
         session_id=result.session_id,
         provider=result.provider,
     )
+
+
+def _resolve_action(ctx: FamilyContext, action_id: str, confirm: bool) -> schemas.AIActionResult:
+    try:
+        return schemas.AIActionResult(**ai_tools.resolve_pending_action(ctx.db, ctx.family_id, ctx.user, action_id, confirm))
+    except ai_tools.PendingActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/family/{family_id}/ai/actions/{action_id}/confirm", response_model=schemas.AIActionResult)
+@limiter.limit("30/minute")
+def confirm_ai_action(request: Request, action_id: str, ctx: FamilyContext = Depends(family_ctx)):
+    """Run an action DOR proposed, only after the person who asked explicitly confirms it."""
+    return _resolve_action(ctx, action_id, True)
+
+
+@router.post("/family/{family_id}/ai/actions/{action_id}/cancel", response_model=schemas.AIActionResult)
+def cancel_ai_action(action_id: str, ctx: FamilyContext = Depends(family_ctx)):
+    return _resolve_action(ctx, action_id, False)
 
 
 @router.post("/family/{family_id}/voice/stt", response_model=schemas.STTResponse)

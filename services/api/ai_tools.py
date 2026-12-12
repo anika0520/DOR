@@ -27,6 +27,12 @@ class ToolContext:
     family_id: str
     user: Optional[models.User]
     actions: List[str] = field(default_factory=list)
+    pending: List[models.AIPendingAction] = field(default_factory=list)
+    sources: List[Dict[str, Any]] = field(default_factory=list)
+    confirmed: bool = False  # True only when executing an action the user explicitly confirmed
+
+
+PENDING_TTL = datetime.timedelta(minutes=10)
 
 
 # Provider-neutral JSON-schema tool declarations
@@ -38,7 +44,7 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "log_medication_dose",
-        "description": "Record that a medicine dose was taken, missed or skipped. Use when the user says they took or skipped a medicine.",
+        "description": "Propose recording that a medicine dose was taken, missed or skipped. The user must tap Confirm before it is saved.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -55,7 +61,7 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "schedule_appointment",
-        "description": "Book a doctor appointment. Convert relative dates (tomorrow, next Monday) to an absolute local date-time.",
+        "description": "Propose booking a doctor appointment (user must confirm). Convert relative dates (tomorrow, next Monday) to an absolute local date-time.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -69,7 +75,7 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "trigger_emergency_sos",
-        "description": "Raise an emergency SOS to the whole family and trusted responders. ONLY use when the user clearly reports an emergency, fall, severe pain or asks for urgent help.",
+        "description": "Prepare an emergency SOS to the family and trusted responders; the user confirms with one tap. ONLY use when the user clearly reports an emergency, fall, severe pain or asks for urgent help.",
         "parameters": {
             "type": "object",
             "properties": {"reason": {"type": "string", "description": "Short description of the emergency"}},
@@ -104,7 +110,7 @@ TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "create_service_request",
-        "description": "Request home assistance: plumbing, grocery, medicine delivery, transport or an electricity bill payment.",
+        "description": "Propose a home assistance request (user must confirm): plumbing, electrician, appliance repair, grocery, medicine delivery, transport or a bill.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -128,6 +134,7 @@ _TOOL_MODULE = {
     "create_service_request": models.PermissionModule.FINANCIAL,
 }
 _WRITE_TOOLS = {"log_medication_dose", "schedule_appointment", "create_service_request"}
+CONFIRM_TOOLS = {"log_medication_dose", "schedule_appointment", "trigger_emergency_sos", "create_service_request"}
 
 
 def find_medication(db: Session, family_id: str, name: str) -> Optional[models.Medication]:
@@ -280,6 +287,10 @@ def _get_family_pulse(ctx: ToolContext, **_: Any) -> Dict[str, Any]:
 
 def _search_documents(ctx: ToolContext, query: str = "", **_: Any) -> Dict[str, Any]:
     hits = documents_intel.search_documents(ctx.db, ctx.family_id, query, limit=3)
+    for h in hits:
+        doc = h["document"]
+        if all(src["document_id"] != doc.id for src in ctx.sources):
+            ctx.sources.append({"document_id": doc.id, "title": doc.title, "doc_type": doc.doc_type, "snippet": h["snippet"][:300]})
     return {
         "results": [
             {"title": h["document"].title, "type": h["document"].doc_type, "snippet": h["snippet"]} for h in hits
@@ -324,6 +335,142 @@ _IMPLEMENTATIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
 }
 
 
+# ─── Confirmation previews ───────────────────────────────────────
+# Each preview validates the arguments against live data and returns a human summary, without
+# changing anything. Nothing consequential happens until the user confirms.
+
+def _preview_log_dose(ctx: ToolContext, medication_name: str = "", status: str = "TAKEN", **_: Any) -> Dict[str, Any]:
+    status = (status or "TAKEN").upper()
+    if status not in ("TAKEN", "MISSED", "SKIPPED"):
+        return {"error": "status must be TAKEN, MISSED or SKIPPED"}
+    med = find_medication(ctx.db, ctx.family_id, medication_name)
+    if not med:
+        return {"error": f"No active medicine matching '{medication_name}'"}
+    return {"summary": f"Mark {med.name} as {status.lower()}", "args": {"medication_name": med.name, "status": status}}
+
+
+def _preview_schedule(ctx: ToolContext, doctor_name: str = "", date_time: str = "", specialty: Optional[str] = None, location: Optional[str] = None, **_: Any) -> Dict[str, Any]:
+    try:
+        parsed = datetime.datetime.fromisoformat((date_time or "").replace("Z", "+00:00"))
+    except ValueError:
+        return {"error": "date_time must be ISO-8601, e.g. 2026-10-12T11:30:00"}
+    when = local_to_utc_naive(parsed) if parsed.tzinfo is None else parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    if when < utcnow():
+        return {"error": "The requested time is in the past"}
+    if not (doctor_name or "").strip():
+        return {"error": "doctor_name is required"}
+    place = f" at {location}" if location else ""
+    return {
+        "summary": f"Book {domain.doctor_display(doctor_name.strip())} on {format_local(when, '%a %d %b at %I:%M %p')}{place}",
+        "args": {"doctor_name": doctor_name, "date_time": date_time, "specialty": specialty, "location": location},
+    }
+
+
+def _preview_sos(ctx: ToolContext, reason: str = "", **_: Any) -> Dict[str, Any]:
+    return {"summary": "Send an emergency SOS to your family and trusted contacts", "args": {"reason": reason}}
+
+
+def _preview_service(ctx: ToolContext, service_type: str = "OTHER", description: str = "", **_: Any) -> Dict[str, Any]:
+    if service_type not in {s.value for s in models.ServiceType}:
+        service_type = models.ServiceType.OTHER.value
+    label = service_type.replace("_", " ").lower()
+    detail = f": {description[:80]}" if description else ""
+    return {"summary": f"Ask for {label} help{detail}", "args": {"service_type": service_type, "description": description}}
+
+
+_PREVIEWS: Dict[str, Callable[..., Dict[str, Any]]] = {
+    "log_medication_dose": _preview_log_dose,
+    "schedule_appointment": _preview_schedule,
+    "trigger_emergency_sos": _preview_sos,
+    "create_service_request": _preview_service,
+}
+
+
+def _propose(ctx: ToolContext, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    preview = _PREVIEWS[name](ctx, **args)
+    if preview.get("error"):
+        return preview
+    clean_args = {k: v for k, v in preview["args"].items() if v is not None}
+    user_id = ctx.user.id if ctx.user else None
+    now = utcnow()
+    existing = (
+        ctx.db.query(models.AIPendingAction)
+        .filter(
+            models.AIPendingAction.family_id == ctx.family_id,
+            models.AIPendingAction.user_id == user_id,
+            models.AIPendingAction.tool == name,
+            models.AIPendingAction.status == "PENDING",
+            models.AIPendingAction.expires_at > now,
+        )
+        .all()
+    )
+    row = next((r for r in existing if r.arguments == clean_args), None)
+    if row is None:
+        row = models.AIPendingAction(
+            family_id=ctx.family_id,
+            user_id=user_id,
+            tool=name,
+            arguments=clean_args,
+            summary=preview["summary"],
+            expires_at=now + PENDING_TTL,
+        )
+        ctx.db.add(row)
+        ctx.db.commit()
+        ctx.db.refresh(row)
+    if all(p.id != row.id for p in ctx.pending):
+        ctx.pending.append(row)
+    return {
+        "status": "awaiting_user_confirmation",
+        "summary": row.summary,
+        "note": "Nothing has been saved yet. Tell the user what you will do and ask them to tap Confirm.",
+    }
+
+
+class PendingActionError(Exception):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def resolve_pending_action(
+    db: Session, family_id: str, user: Optional[models.User], action_id: str, confirm: bool
+) -> Dict[str, Any]:
+    row = (
+        db.query(models.AIPendingAction)
+        .filter(models.AIPendingAction.id == action_id, models.AIPendingAction.family_id == family_id)
+        .first()
+    )
+    if not row:
+        raise PendingActionError(404, "This request was not found")
+    if row.user_id and (not user or user.id != row.user_id):
+        raise PendingActionError(403, "Only the person who asked DOR can confirm this")
+    if row.status != "PENDING":
+        raise PendingActionError(409, f"This request was already {row.status.lower()}")
+    now = utcnow()
+    if row.expires_at <= now:
+        row.status = "EXPIRED"
+        row.resolved_at = now
+        db.commit()
+        raise PendingActionError(410, "This request expired. Please ask DOR again.")
+
+    if not confirm:
+        row.status = "CANCELLED"
+        row.resolved_at = now
+        db.commit()
+        return {"status": "CANCELLED", "message": "Okay, I won't do that.", "actions_taken": [], "result": None}
+
+    ctx = ToolContext(db=db, family_id=family_id, user=user, confirmed=True)
+    result = run_tool(ctx, row.tool, row.arguments or {})
+    row.resolved_at = utcnow()
+    row.result = result
+    row.status = "FAILED" if result.get("error") else "CONFIRMED"
+    db.commit()
+    if result.get("error"):
+        return {"status": "FAILED", "message": result["error"], "actions_taken": [], "result": result}
+    return {"status": "CONFIRMED", "message": f"Done: {row.summary}.", "actions_taken": list(ctx.actions), "result": result}
+
+
 def run_tool(ctx: ToolContext, name: str, args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     impl = _IMPLEMENTATIONS.get(name)
     if impl is None:
@@ -332,6 +479,8 @@ def run_tool(ctx: ToolContext, name: str, args: Optional[Dict[str, Any]]) -> Dic
     try:
         if module is not None:
             check_module_permission(ctx.db, ctx.family_id, ctx.user, module, write=name in _WRITE_TOOLS)
+        if name in CONFIRM_TOOLS and not ctx.confirmed:
+            return _propose(ctx, name, dict(args or {}))
         return impl(ctx, **(args or {}))
     except HTTPException as exc:
         detail = exc.detail.get("message") if isinstance(exc.detail, dict) else str(exc.detail)

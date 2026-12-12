@@ -11,9 +11,10 @@ import domain
 import events
 import models
 import schemas
+import vault_qa
 from config import settings
 from database import SessionLocal
-from deps import FamilyContext, verify_module_permission
+from deps import FamilyContext, has_module_access, verify_module_permission
 from timeline import add_timeline_event
 
 logger = logging.getLogger("dor.documents")
@@ -180,6 +181,15 @@ def search_documents(
     ]
 
 
+@router.post("/family/{family_id}/documents/ask")
+def ask_vault(req: schemas.DocumentAskRequest, ctx: FamilyContext = Depends(DOCS_READ)):
+    """Answer a question from what DOR extracted. found=False always comes with an empty source list."""
+    result = vault_qa.ask(ctx.db, ctx.family_id, req.question.strip())
+    if not result["found"]:
+        result["sources"] = []
+    return result
+
+
 @router.get("/family/{family_id}/documents/{document_id}", response_model=schemas.DocumentResponse)
 def get_document(document_id: str, ctx: FamilyContext = Depends(DOCS_READ)):
     return _get_document(ctx, document_id)
@@ -253,6 +263,78 @@ def import_medications(
         )
         existing.add(name.lower())
     return created
+
+
+MEDS_WRITE = verify_module_permission(models.PermissionModule.MEDICATIONS, write=True)
+
+
+def _require_meds_read(ctx: FamilyContext) -> None:
+    if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.MEDICATIONS):
+        raise HTTPException(status_code=403, detail="Medicine sharing is paused by the parent")
+
+
+@router.get("/family/{family_id}/documents/{document_id}/medication-diff")
+def medication_diff(document_id: str, ctx: FamilyContext = Depends(DOCS_READ)):
+    """What this prescription changes: medicines to start, to continue (flagging dose/timing changes), and those not on it."""
+    _require_meds_read(ctx)
+    doc = _get_document(ctx, document_id)
+    if doc.ocr_status != models.OcrStatus.DONE.value:
+        raise HTTPException(status_code=409, detail="This document is still being read")
+    return vault_qa.medication_diff(ctx.db, ctx.family_id, doc)
+
+
+@router.post("/family/{family_id}/documents/{document_id}/apply-medication-diff")
+def apply_medication_diff(document_id: str, req: schemas.MedicationDiffApply, ctx: FamilyContext = Depends(MEDS_WRITE)):
+    """Apply only what the person ticked. Nothing is stopped unless explicitly chosen."""
+    if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.DOCUMENTS):
+        raise HTTPException(status_code=403, detail="Document sharing is paused by the parent")
+    doc = _get_document(ctx, document_id)
+    diff = vault_qa.medication_diff(ctx.db, ctx.family_id, doc)
+    started, stopped, updated = [], [], []
+    wanted_start = {n.strip().lower() for n in req.start}
+    for item in diff["start"]:
+        if item["name"].lower() not in wanted_start:
+            continue
+        med = domain.create_medication(
+            ctx.db, ctx.family_id, item["name"], (item.get("dosage") or "1 tablet")[:50], item["schedule"],
+            stock=30, actor_id=ctx.user_id, source_document_id=doc.id,
+            prescribed_by=(diff.get("doctor") or None),
+        )
+        started.append(med.name)
+    by_id = {c["medication_id"]: c for c in diff["continue"]}
+    for mid in req.update:
+        change = by_id.get(mid)
+        if not change or not change["changed"]:
+            continue
+        med = ctx.db.query(models.Medication).filter(models.Medication.id == mid, models.Medication.family_id == ctx.family_id).first()
+        schedule_changed = change["prescribed_schedule"] != med.schedule
+        domain.update_medication(
+            ctx.db, med, {"name": change["prescribed_name"], "dosage": change["prescribed_dosage"][:50], "schedule": change["prescribed_schedule"]}, ctx.user_id
+        )
+        if schedule_changed and med.reminder_times:
+            med.reminder_times = None  # follow the new timing instead of old fixed reminder times
+            med.source_document_id = doc.id
+            ctx.db.commit()
+        updated.append(med.name)
+    stoppable = {s["medication_id"] for s in diff["stop"]}
+    for mid in req.stop:
+        if mid not in stoppable:
+            continue
+        med = ctx.db.query(models.Medication).filter(models.Medication.id == mid, models.Medication.family_id == ctx.family_id).first()
+        domain.update_medication(ctx.db, med, {"is_active": False}, ctx.user_id)
+        stopped.append(med.name)
+    if started or stopped or updated:
+        parts = []
+        if started:
+            parts.append("Start " + ", ".join(started))
+        if updated:
+            parts.append("Changed " + ", ".join(updated))
+        if stopped:
+            parts.append("Stop " + ", ".join(stopped))
+        add_timeline_event(
+            ctx.db, ctx.family_id, "MEDICATION", f"Prescription applied: {doc.title}", " · ".join(parts), "IMPORTANT", ctx.user_id
+        )
+    return {"started": started, "updated": updated, "stopped": stopped}
 
 
 @router.delete("/family/{family_id}/documents/{document_id}", status_code=204)

@@ -1,226 +1,248 @@
 "use client";
 
-import React, { useState } from 'react';
-import { Button } from '@/components/ui/button';
-import { useRouter } from 'next/navigation';
-import { apiFetch } from '@/lib/api';
-import { Sparkles, ShieldCheck, ArrowRight } from 'lucide-react';
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, HeartHandshake, Lock, ShieldCheck } from "lucide-react";
+import { api, errorMessage, getSession, homeFor, saveSession, type SessionUser } from "@/lib/api";
+import { Button, cx, ErrorState, Field, inputClass, Logo } from "@/components/dor/ui";
 
-export default function Home() {
-  const [phone, setPhone] = useState('8888888888');
-  const [otp, setOtp] = useState('');
-  const [step, setStep] = useState<'phone' | 'otp'>('phone');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+const DEMO_ACCOUNTS = [
+  { phone: "9999999999", name: "Meena Sharma", label: "Mother · Bhubaneswar", experience: "Parent home" },
+  { phone: "8888888888", name: "Anika Sharma", label: "Daughter · Bengaluru", experience: "Family dashboard" },
+  { phone: "7777777777", name: "Rohan Sharma", label: "Son · Pune", experience: "Family dashboard" },
+];
+
+export default function SignIn() {
   const router = useRouter();
+  const [phone, setPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [step, setStep] = useState<"phone" | "otp">("phone");
+  const [isNew, setIsNew] = useState(false);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<"PARENT" | "CHILD">("CHILD");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [demo, setDemo] = useState(false);
 
-  const handleSendOtp = async (inputPhone?: string) => {
-    const rawPhone = (inputPhone || phone).trim();
-    if (!rawPhone || rawPhone.length < 10) {
-      setError("Please enter a valid 10-digit mobile number");
+  useEffect(() => {
+    const existing = getSession();
+    if (existing && localStorage.getItem("token")) {
+      router.replace(homeFor(existing));
       return;
     }
-    setError('');
-    setLoading(true);
-    try {
-      const formattedPhone = rawPhone.startsWith('+91') ? rawPhone : '+91' + rawPhone.replace(/\D/g, '');
-      const res = await apiFetch("/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: formattedPhone })
-      });
-      if (res.ok) {
-        setStep('otp');
-        setOtp('123456'); // Pre-fill demo OTP for quick testing
-      } else {
-        const data = await res.json().catch(() => ({}));
-        setError(data.detail || "Failed to send OTP. Please try again.");
-      }
-    } catch {
-      setError("Cannot connect to DOR API server on port 8000.");
+    if (new URLSearchParams(window.location.search).get("expired")) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setNotice("Your session ended. Please sign in again.");
     }
-    setLoading(false);
-  };
+    api<{ demo_mode: boolean }>("/capabilities")
+      .then((c) => setDemo(Boolean(c.demo_mode)))
+      .catch(() => setDemo(false));
+  }, [router]);
 
-  const handleVerifyOtp = async () => {
-    if (!otp || otp.length !== 6) {
-      setError("Please enter the 6-digit OTP");
+  const requestOtp = async (e?: React.FormEvent, phoneOverride?: string) => {
+    e?.preventDefault();
+    const value = (phoneOverride ?? phone).trim();
+    if (!/^\+?\d[\d\s-]{8,}$/.test(value)) {
+      setError("Please enter a valid mobile number.");
       return;
     }
-    setError('');
     setLoading(true);
+    setError(null);
     try {
-      const formattedPhone = phone.startsWith('+91') ? phone : '+91' + phone.replace(/\D/g, '');
-      const res = await apiFetch("/auth/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: formattedPhone, otp })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('user', JSON.stringify(data));
-          if (data.access_token) {
-            localStorage.setItem('token', data.access_token);
-          }
-        }
-        if (data.family_id) {
-          router.push('/dashboard');
-        } else {
-          router.push('/family/setup');
-        }
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData.detail || "Verification failed. Try demo OTP: 123456");
-      }
-    } catch {
-      setError("Connection error. Ensure backend is running.");
+      const res = await api<{ otp?: string; is_demo?: boolean }>("/auth/login", { method: "POST", json: { phone: value } });
+      if (res.otp) setOtp(res.otp);
+      setStep("otp");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const selectDemoUser = (num: string) => {
-    setPhone(num);
-    setError('');
+  const verify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(otp)) {
+      setError("The code has 6 digits.");
+      return;
+    }
+    if (isNew && name.trim().length < 2) {
+      setError("Please tell us your name.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const body: Record<string, string> = { phone: phone.trim(), otp };
+      if (isNew) {
+        body.name = name.trim();
+        body.role = role;
+      }
+      const user = await api<SessionUser>("/auth/verify", { method: "POST", json: body });
+      saveSession(user);
+      router.push(homeFor(user));
+    } catch (err) {
+      setError(errorMessage(err));
+      setLoading(false);
+    }
   };
 
   return (
-    <div className="min-h-screen bg-[#FDFBF7] flex flex-col items-center justify-center p-4 font-sans text-[#2D2D2D]">
-      <div className="w-full max-w-md bg-white rounded-3xl p-8 shadow-[0_8px_30px_rgb(0,0,0,0.06)] border border-[#F2EFEA]">
-        
-        {/* Brand Header */}
-        <div className="text-center space-y-2 mb-8">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFF5F2] text-[#E85D3F] text-xs font-semibold uppercase tracking-wider mb-2">
-            <Sparkles className="w-3.5 h-3.5" />
-            Family Presence Platform
-          </div>
-          <h1 className="text-4xl font-extrabold tracking-tight text-[#E85D3F]">DOR</h1>
-          <p className="text-[#8C857B] font-medium text-sm tracking-wide">
-            दूरियों के पार, अपनों से जुड़ी एक डोर
-          </p>
-        </div>
-
-        {error && (
-          <div className="mb-6 p-3 bg-red-50 border border-red-200 text-red-600 text-sm rounded-xl">
-            {error}
-          </div>
-        )}
-
-        {step === 'phone' ? (
-          <div className="space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-xl font-bold text-[#1A1A1A]">Sign in to your family</h2>
-              <p className="text-sm text-[#8C857B]">Enter your phone number to receive a secure login code</p>
-            </div>
-
-            <div className="space-y-4">
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none">
-                  <span className="text-[#8C857B] font-medium">+91</span>
-                </div>
-                <input 
-                  type="tel" 
-                  placeholder="10-digit mobile number" 
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                  className="w-full pl-14 pr-4 py-3.5 rounded-xl border border-[#E6E2D6] bg-[#FAFAF9] focus:outline-none focus:ring-2 focus:ring-[#E85D3F]/20 focus:border-[#E85D3F] font-medium transition-all"
-                />
-              </div>
-
-              <Button 
-                onClick={() => handleSendOtp()}
-                disabled={loading}
-                className="w-full bg-[#2D2D2D] hover:bg-[#1A1A1A] text-white py-6 rounded-xl font-semibold text-base transition-all flex items-center justify-center gap-2"
-              >
-                {loading ? "Sending..." : "Get OTP"}
-                <ArrowRight className="w-4 h-4" />
-              </Button>
-            </div>
-
-            {/* Quick Demo Shortcuts */}
-            <div className="pt-4 border-t border-[#F2EFEA]">
-              <p className="text-xs font-semibold text-[#8C857B] uppercase tracking-wider mb-2.5">
-                Quick Demo Accounts
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => selectDemoUser('8888888888')}
-                  className={`text-left p-2.5 rounded-xl border text-xs transition-all ${
-                    phone === '8888888888'
-                      ? 'border-[#E85D3F] bg-[#FFF5F2] font-semibold text-[#E85D3F]'
-                      : 'border-[#E6E2D6] hover:bg-[#FAFAF9] text-[#555]'
-                  }`}
-                >
-                  <span className="block font-bold">Anika Sharma</span>
-                  <span className="text-[11px] opacity-80">Child (Daughter)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectDemoUser('9999999999')}
-                  className={`text-left p-2.5 rounded-xl border text-xs transition-all ${
-                    phone === '9999999999'
-                      ? 'border-[#E85D3F] bg-[#FFF5F2] font-semibold text-[#E85D3F]'
-                      : 'border-[#E6E2D6] hover:bg-[#FAFAF9] text-[#555]'
-                  }`}
-                >
-                  <span className="block font-bold">Meena Sharma</span>
-                  <span className="text-[11px] opacity-80">Parent (Mother)</span>
-                </button>
-              </div>
-            </div>
-
-          </div>
-        ) : (
-          <div className="space-y-6">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xl font-bold text-[#1A1A1A]">Verify OTP</h2>
-                <button 
-                  onClick={() => setStep('phone')} 
-                  className="text-xs text-[#E85D3F] hover:underline font-medium"
-                >
-                  Change number
-                </button>
-              </div>
-              <p className="text-sm text-[#8C857B]">Enter 6-digit code sent to +91 {phone}</p>
-            </div>
-
-            <div className="space-y-4">
-              <input 
-                type="text" 
-                placeholder="123456" 
-                value={otp}
-                maxLength={6}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                className="w-full px-4 py-3.5 rounded-xl border border-[#E6E2D6] bg-[#FAFAF9] focus:outline-none focus:ring-2 focus:ring-[#E85D3F]/20 focus:border-[#E85D3F] text-center tracking-[0.35em] font-mono text-xl font-bold text-[#2D2D2D]"
-              />
-
-              <div className="flex items-center justify-between text-xs text-[#8C857B]">
-                <span className="flex items-center gap-1 text-[#059669] font-medium">
-                  <ShieldCheck className="w-3.5 h-3.5" /> Demo OTP: 123456
+    <main className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
+      <section className="relative hidden overflow-hidden bg-ink px-14 py-12 text-cream lg:flex lg:flex-col lg:justify-between">
+        <Logo light />
+        <div className="relative z-10 max-w-lg">
+          <p className="mb-5 text-lg text-cream/70">दूरियों के पार, अपनों से जुड़ी एक डोर</p>
+          <h1 className="font-display text-5xl font-semibold leading-[1.08] tracking-tight">
+            A way to be there,
+            <br />
+            <span className="text-[#f0a48f]">even when you can&apos;t be there.</span>
+          </h1>
+          <ul className="mt-10 space-y-5 text-cream/85">
+            {[
+              { icon: HeartHandshake, title: "Parents stay independent", body: "Simple, voice-first help in Hindi, English or Hinglish." },
+              { icon: ShieldCheck, title: "Children stay informed", body: "A calm daily picture built from real events — not guesses." },
+              { icon: Lock, title: "Parents stay in control", body: "Pause or limit what anyone can see, any time." },
+            ].map(({ icon: Icon, title, body }) => (
+              <li key={title} className="flex gap-4">
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-white/10">
+                  <Icon className="h-5 w-5" aria-hidden />
                 </span>
-                <button 
-                  type="button" 
-                  onClick={() => setOtp('123456')}
-                  className="text-[#E85D3F] hover:underline font-medium"
-                >
-                  Auto-fill
+                <span>
+                  <span className="block font-semibold text-cream">{title}</span>
+                  <span className="text-sm text-cream/70">{body}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="relative z-10 text-sm text-cream/50">DOR never contacts emergency services on your behalf. In danger, call 112.</p>
+        <svg className="pointer-events-none absolute -bottom-24 -right-24 h-[34rem] w-[34rem] opacity-[0.08]" viewBox="0 0 200 200" aria-hidden>
+          <path d="M10 120c40-70 70-70 90 0s50 70 90 0" fill="none" stroke="#fbf7f1" strokeWidth="10" strokeLinecap="round" />
+        </svg>
+      </section>
+
+      <section className="flex flex-col justify-center px-6 py-10 sm:px-12">
+        <div className="mx-auto w-full max-w-md">
+          <div className="mb-10 lg:hidden">
+            <Logo />
+            <p className="mt-4 font-display text-2xl font-semibold leading-tight text-ink">A way to be there, even when you can&apos;t be there.</p>
+          </div>
+
+          <h2 className="font-display text-3xl font-semibold tracking-tight text-ink">{step === "phone" ? "Sign in to your family" : "Enter your code"}</h2>
+          <p className="mt-2 text-stone">
+            {step === "phone" ? "We'll send a one-time code to your mobile." : `We sent a 6-digit code to ${phone}.`}
+          </p>
+
+          {notice && <p className="mt-5 rounded-2xl bg-amber-soft px-4 py-3 text-sm font-medium text-amber">{notice}</p>}
+
+          {step === "phone" ? (
+            <form onSubmit={requestOtp} className="mt-8 space-y-5" noValidate>
+              <Field label="Mobile number">
+                {(id) => (
+                  <div className="flex">
+                    <span className="grid place-items-center rounded-l-2xl border border-r-0 border-linen bg-sand px-4 font-semibold text-ink-soft">+91</span>
+                    <input
+                      id={id}
+                      inputMode="tel"
+                      autoComplete="tel"
+                      className={cx(inputClass, "rounded-l-none text-lg tracking-wide")}
+                      placeholder="98765 43210"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                    />
+                  </div>
+                )}
+              </Field>
+              {error && <ErrorState message={error} compact />}
+              <Button type="submit" size="lg" className="w-full" loading={loading}>
+                Get OTP
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={verify} className="mt-8 space-y-5" noValidate>
+              <Field label="One-time code">
+                {(id) => (
+                  <input
+                    id={id}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    className={cx(inputClass, "text-center text-2xl font-semibold tracking-[0.5em]")}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                  />
+                )}
+              </Field>
+
+              <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-linen px-4 py-3">
+                <input type="checkbox" className="h-5 w-5 accent-[#c4553b]" checked={isNew} onChange={(e) => setIsNew(e.target.checked)} />
+                <span className="text-sm font-medium text-ink">I&apos;m new to DOR</span>
+              </label>
+              {isNew && (
+                <div className="space-y-4 rounded-3xl bg-cream p-4">
+                  <Field label="Your name">{(id) => <input id={id} className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />}</Field>
+                  <fieldset>
+                    <legend className="mb-2 text-sm font-semibold text-ink">I am a…</legend>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([
+                        ["PARENT", "Parent", "I want simple help"],
+                        ["CHILD", "Son / daughter", "I care from afar"],
+                      ] as const).map(([value, label, hint]) => (
+                        <label key={value} className={cx("cursor-pointer rounded-2xl border px-4 py-3", role === value ? "border-terra bg-white" : "border-linen bg-white/60")}>
+                          <input type="radio" name="role" className="sr-only" checked={role === value} onChange={() => setRole(value)} />
+                          <span className="block font-semibold text-ink">{label}</span>
+                          <span className="text-xs text-stone">{hint}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                </div>
+              )}
+
+              {error && <ErrorState message={error} compact />}
+              <Button type="submit" size="lg" className="w-full" loading={loading}>
+                Verify &amp; enter DOR
+              </Button>
+              <div className="flex justify-between text-sm">
+                <button type="button" onClick={() => { setStep("phone"); setOtp(""); setError(null); }} className="inline-flex items-center gap-1 font-semibold text-stone hover:text-ink">
+                  <ArrowLeft className="h-4 w-4" aria-hidden /> Change number
+                </button>
+                <button type="button" onClick={() => requestOtp()} className="font-semibold text-terra hover:text-terra-deep" disabled={loading}>
+                  Resend code
                 </button>
               </div>
+            </form>
+          )}
 
-              <Button 
-                onClick={handleVerifyOtp}
-                disabled={loading}
-                className="w-full bg-[#E85D3F] hover:bg-[#D44B2E] text-white py-6 rounded-xl font-semibold text-base transition-all"
-              >
-                {loading ? "Verifying..." : "Verify & Enter DOR"}
-              </Button>
+          {demo && step === "phone" && (
+            <div className="mt-10">
+              <p className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-stone">
+                <span className="rounded-full bg-amber-soft px-2 py-0.5 text-amber">Demo mode</span> Try the Sharma family
+              </p>
+              <div className="grid gap-2">
+                {DEMO_ACCOUNTS.map((a) => (
+                  <button
+                    key={a.phone}
+                    onClick={() => {
+                      setPhone(a.phone);
+                      void requestOtp(undefined, a.phone);
+                    }}
+                    className="flex items-center justify-between rounded-2xl border border-linen bg-white px-4 py-3 text-left transition hover:border-terra hover:shadow-card"
+                  >
+                    <span>
+                      <span className="block font-semibold text-ink">{a.name}</span>
+                      <span className="text-sm text-stone">{a.label}</span>
+                    </span>
+                    <span className="text-xs font-semibold text-terra">{a.experience} →</span>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-3 text-xs text-stone">Demo data is fictional. Codes are shown on screen only in demo mode.</p>
             </div>
-          </div>
-        )}
-
-      </div>
-    </div>
+          )}
+        </div>
+      </section>
+    </main>
   );
 }

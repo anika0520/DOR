@@ -1,513 +1,174 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, View, TouchableOpacity, SafeAreaView, ScrollView, ActivityIndicator, Modal, TextInput, RefreshControl } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import * as Speech from 'expo-speech';
-import { api, clearSession, loadSession, Session } from './src/api';
-import LoginScreen from './src/LoginScreen';
-import { registerPush } from './src/push';
-import VoiceRecorder from './src/VoiceRecorder';
-import SosButton from './src/SosButton';
-import { NavigationContainer } from '@react-navigation/native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { NavigationContainer, createNavigationContainerRef, DefaultTheme, type NavigationState } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { apiJson, clearSession, loadSession, saveSession, Session, setUnauthorizedHandler } from './src/api';
+import LoginScreen from './src/LoginScreen';
+import { clearStore } from './src/lib/store';
+import { PrefsProvider, usePrefs } from './src/lib/prefs';
+import { usePresence } from './src/lib/presence';
+import { SessionProvider } from './src/lib/session';
+import type { RootStack } from './src/navigation';
+import { registerPush } from './src/push';
+import AlarmScreen from './src/screens/AlarmScreen';
+import AskDorScreen from './src/screens/AskDorScreen';
+import FamilyScreen from './src/screens/FamilyScreen';
+import FamilyVoiceScreen from './src/screens/FamilyVoiceScreen';
+import HealthScreen from './src/screens/HealthScreen';
+import HelpScreen from './src/screens/HelpScreen';
+import HomeScreen from './src/screens/HomeScreen';
+import MedicinesScreen from './src/screens/MedicinesScreen';
+import PrivacyScreen from './src/screens/PrivacyScreen';
+import SettingsScreen from './src/screens/SettingsScreen';
+import SosScreen from './src/screens/SosScreen';
+import { colors, type, fs } from './src/theme';
+import { BigButton, ErrorBanner, Loading } from './src/ui';
+import { AlarmBridge } from './src/voice/AlarmBridge';
+import { clearAlarms, configureNotifications } from './src/voice/alarmService';
+import { clearVoiceCache } from './src/voice/cache';
 
 const Tab = createBottomTabNavigator();
+const Stack = createNativeStackNavigator<RootStack>();
+export const navRef = createNavigationContainerRef<RootStack>();
 
-interface Pulse {
-  health: string;
-  medication: string;
-  appointments: string;
-  home: string;
+const TAB_ICON: Record<string, string> = { Home: '🏠', Medicines: '💊', 'Ask DOR': '✨', Family: '💌', 'Family Voice': '🎙️' };
+const TAB_LABEL: Record<string, string> = { Home: 'nav.home', Medicines: 'nav.medicines', 'Ask DOR': 'nav.ask', Family: 'nav.family', 'Family Voice': 'nav.voice' };
+
+function Tabs() {
+  const { t } = usePrefs();
+  return (
+    <Tab.Navigator
+      screenOptions={({ route }) => ({
+        headerShown: false,
+        tabBarActiveTintColor: colors.terraDeep,
+        tabBarInactiveTintColor: colors.stone,
+        tabBarLabel: t(TAB_LABEL[route.name]),
+        tabBarLabelStyle: { fontSize: fs(13), fontWeight: '700' },
+        tabBarStyle: { height: 76, paddingTop: 6, paddingBottom: 10, backgroundColor: colors.white, borderTopColor: colors.linen },
+        tabBarIcon: () => <Text style={{ fontSize: fs(24) }}>{TAB_ICON[route.name]}</Text>,
+      })}
+    >
+      <Tab.Screen name="Home" component={HomeScreen} />
+      <Tab.Screen name="Medicines" component={MedicinesScreen} />
+      <Tab.Screen name="Ask DOR" component={AskDorScreen} />
+      <Tab.Screen name="Family" component={FamilyScreen} />
+      <Tab.Screen name="Family Voice" component={FamilyVoiceScreen} options={{ tabBarAccessibilityLabel: 'Family Voice' }} />
+    </Tab.Navigator>
+  );
 }
 
-interface DoseSlot {
-  medication_id: string;
-  medication_name: string;
-  dosage: string;
-  time_local: string;
-  status: string;
+function ParentApp({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+  return (
+    <SessionProvider session={session} onSignOut={onSignOut}>
+      <PrefsProvider session={session}>
+        <ParentNavigator session={session} />
+      </PrefsProvider>
+    </SessionProvider>
+  );
+}
+
+function ParentNavigator({ session }: { session: Session }) {
+  const ref = useRef(navRef);
+  const { t, version } = usePrefs();
+  // Display changes remount the navigator (key) so every screen restyles; the saved state keeps the parent where they were.
+  const navState = useRef<NavigationState | undefined>(undefined);
+  usePresence(session.token, session.familyId as string);
+  const theme = { ...DefaultTheme, colors: { ...DefaultTheme.colors, background: colors.cream, primary: colors.terra } };
+  return (
+      <NavigationContainer key={version} ref={navRef} theme={theme} initialState={navState.current} onStateChange={(s) => { navState.current = s; }}>
+        <AlarmBridge navRef={ref.current} />
+        <Stack.Navigator screenOptions={{ headerTintColor: colors.ink, headerStyle: { backgroundColor: colors.cream }, headerTitleStyle: { fontSize: fs(20), fontWeight: '700' } }}>
+          <Stack.Screen name="Tabs" component={Tabs} options={{ headerShown: false }} />
+          <Stack.Screen name="Sos" component={SosScreen} options={{ presentation: 'modal', title: 'SOS' }} />
+          <Stack.Screen name="Alarm" component={AlarmScreen} options={{ presentation: 'fullScreenModal', headerShown: false }} />
+          <Stack.Screen name="Help" component={HelpScreen} options={{ title: t('nav.help') }} />
+          <Stack.Screen name="Privacy" component={PrivacyScreen} options={{ title: t('nav.privacy') }} />
+          <Stack.Screen name="Health" component={HealthScreen} options={{ title: t('nav.health') }} />
+          <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: t('nav.settings') }} />
+        </Stack.Navigator>
+      </NavigationContainer>
+  );
+}
+
+/** Shown until the account belongs to a family (or if a child signs in to the parent app). */
+function Gate({ session, onJoined, onSignOut }: { session: Session; onJoined: (s: Session) => void; onSignOut: () => void }) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const isChild = session.role !== 'PARENT';
+  const join = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiJson<{ family_id: string }>('/family/join', session.token, { method: 'POST', json: { invite_code: code.trim().toUpperCase() } });
+      const next = { ...session, familyId: res.family_id };
+      await saveSession(next);
+      onJoined(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not join');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.cream, padding: 28, justifyContent: 'center' }}>
+      <Text style={type.hero}>{isChild ? 'This app is for parents' : 'Join your family'}</Text>
+      <Text style={[type.body, { marginVertical: 12 }]}>
+        {isChild ? 'Use the DOR family dashboard on the web to look after your parents, record your Family Voice and manage care.' : 'Ask your son or daughter for the family invite code, like DOR-7KQ2M9.'}
+      </Text>
+      {!isChild && (
+        <>
+          <TextInput value={code} onChangeText={setCode} autoCapitalize="characters" placeholder="DOR-XXXXXX" accessibilityLabel="Invite code" style={{ height: 64, backgroundColor: colors.white, borderRadius: 18, borderWidth: 1, borderColor: colors.linen, fontSize: fs(24), textAlign: 'center', letterSpacing: 4, marginBottom: 10 }} />
+          {error ? <ErrorBanner message={error} /> : null}
+          <BigButton label="Join family" loading={busy} disabled={code.trim().length < 4} onPress={join} />
+        </>
+      )}
+      <BigButton label="Sign out" variant="ghost" onPress={onSignOut} />
+    </SafeAreaView>
+  );
 }
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [booting, setBooting] = useState(true);
 
+  const signOut = useCallback(async () => {
+    await clearAlarms().catch(() => undefined);
+    clearVoiceCache();
+    clearStore();
+    await clearSession();
+    setSession(null);
+  }, []);
+
   useEffect(() => {
+    void configureNotifications();
     loadSession()
       .then(setSession)
       .finally(() => setBooting(false));
   }, []);
 
-  if (booting) {
-    return (
-      <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <ActivityIndicator size="large" color="#E85D3F" />
-      </SafeAreaView>
-    );
-  }
-  if (!session) return <LoginScreen onLoggedIn={setSession} />;
-  return (
-    <NavigationContainer>
-      <FamilyTabs
-        session={session}
-        onLogout={async () => {
-          await clearSession();
-          setSession(null);
-        }}
-      />
-    </NavigationContainer>
-  );
-}
-
-function FamilyTabs({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  return (
-    <Tab.Navigator screenOptions={{ headerShown: false, tabBarActiveTintColor: '#E85D3F', tabBarLabelStyle: { fontSize: 12 } }}>
-      <Tab.Screen name="Home" children={() => <Home session={session} onLogout={onLogout} />} />
-      <Tab.Screen name="Medications" children={() => <MedicationHistory session={session} />} />
-      <Tab.Screen name="Consultations" children={() => <Consultations session={session} />} />
-      <Tab.Screen name="Settings" children={() => <FamilySettings session={session} onLogout={onLogout} />} />
-    </Tab.Navigator>
-  );
-}
-
-function MedicationHistory({ session }: { session: Session }) {
-  const [items, setItems] = useState<Array<{ id: string; name: string; dosage: string; stock: number }>>([]);
   useEffect(() => {
-    api(`/family/${session.familyId}/medications`, session.token).then(async response => {
-      if (response.ok) setItems(await response.json());
-    }).catch(() => {});
-  }, [session.familyId, session.token]);
-  return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.greetingText}>Medication history</Text>
-        {items.map(item => <View key={item.id} style={[styles.card, { width: '100%' }]}><Text style={styles.cardTitle}>{item.name}</Text><Text style={styles.cardSubtitle}>{item.dosage} · {item.stock} doses remaining</Text></View>)}
-        {items.length === 0 && <Text style={styles.subGreetingText}>No medication history yet.</Text>}
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
-function Consultations({ session }: { session: Session }) {
-  const [items, setItems] = useState<Array<{ id: string; doctor_name: string; specialty?: string; date: string; status: string }>>([]);
-  useEffect(() => {
-    api(`/family/${session.familyId}/appointments`, session.token).then(async response => {
-      if (response.ok) setItems(await response.json());
-    }).catch(() => {});
-  }, [session.familyId, session.token]);
-  return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.greetingText}>Doctor consultations</Text>
-        {items.map(item => <View key={item.id} style={[styles.card, { width: '100%' }]}><Text style={styles.cardTitle}>{item.doctor_name}</Text><Text style={styles.cardSubtitle}>{item.specialty || 'Consultation'} · {new Date(item.date).toLocaleDateString()} · {item.status}</Text></View>)}
-        {items.length === 0 && <Text style={styles.subGreetingText}>No consultations scheduled.</Text>}
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
-function FamilySettings({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.greetingText}>Family settings</Text>
-        <View style={[styles.card, { width: '100%' }]}><Text style={styles.cardTitle}>{session.name}</Text><Text style={styles.cardSubtitle}>{session.role} · {session.familyId || 'No family linked'}</Text></View>
-        <TouchableOpacity onPress={onLogout} style={[styles.pillButton, { marginTop: 16 }]} accessibilityRole="button" accessibilityLabel="Sign out"><Text style={styles.pillText}>Sign out</Text></TouchableOpacity>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
-function Home({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const { token, familyId } = session;
-  const [pulse, setPulse] = useState<Pulse | null>(null);
-  const [doses, setDoses] = useState<DoseSlot[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  // Voice Modal State
-  const [isVoiceOpen, setIsVoiceOpen] = useState(false);
-  const [chatMessage, setChatMessage] = useState("");
-  const [aiResponse, setAiResponse] = useState("");
-  const [chatLoading, setChatLoading] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!familyId) return;
-    try {
-      const [p, d] = await Promise.all([
-        api(`/family/${familyId}/pulse`, token),
-        api(`/family/${familyId}/medications/schedule`, token),
-      ]);
-      if (p.status === 401) return onLogout();
-      if (p.ok) setPulse(await p.json());
-      if (d.ok) setDoses(await d.json());
-    } catch {
-      // Offline: keep showing the last known state.
-    }
-  }, [familyId, token, onLogout]);
+    setUnauthorizedHandler(() => void signOut());
+    return () => setUnauthorizedHandler(null);
+  }, [signOut]);
 
   useEffect(() => {
-    load().finally(() => setLoading(false));
-    registerPush(token).catch(() => {});
-    const timer = setInterval(load, 15000);
-    return () => clearInterval(timer);
-  }, [load, token]);
+    if (session?.familyId && session.role === 'PARENT') registerPush(session.token).catch(() => undefined);
+  }, [session]);
 
-  const triggerSOS = () => {
-    Alert.alert('Send emergency alert?', 'Your family will be notified immediately.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Send SOS',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            const res = await api(`/family/${familyId}/sos`, token, {
-              method: 'POST',
-              body: JSON.stringify({ source: 'MOBILE' }),
-            });
-            Alert.alert(res.ok ? 'SOS sent' : 'Could not send SOS', res.ok ? 'Your family has been notified.' : 'Please call emergency services directly.');
-          } catch {
-            Alert.alert('Could not send SOS', 'Please call emergency services directly.');
-          }
-        },
-      },
-    ]);
-  };
-
-  const logDose = async (medId: string, action: 'TAKEN' | 'SKIPPED') => {
-    const res = await api(`/family/${familyId}/medications/${medId}/log`, token, {
-      method: 'POST',
-      body: JSON.stringify({ action }),
-    });
-    if (res.ok) await load();
-    else Alert.alert('Could not update', 'Please try again.');
-  };
-
-  const handleSendMessage = async (msg: string) => {
-    if (!msg.trim()) return;
-    setChatLoading(true);
-    try {
-      const res = await api(`/family/${familyId}/ai/chat`, token, {
-        method: 'POST',
-        body: JSON.stringify({ message: msg }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setAiResponse(data.response);
-        Speech.stop();
-        Speech.speak(data.response);
-        if (data.actions_taken?.length) await load();
-      } else {
-        setAiResponse("Sorry, I could not connect right now.");
-      }
-    } catch {
-      setAiResponse("Sorry, I could not connect right now.");
-    }
-    setChatMessage("");
-    setChatLoading(false);
-  };
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await load();
-    setRefreshing(false);
-  };
-
-  if (!familyId) {
-    return (
-      <SafeAreaView style={[styles.container, { justifyContent: 'center', padding: 32 }]}>
-        <Text style={styles.greetingText}>No family linked</Text>
-        <Text style={styles.subGreetingText}>Ask a family member to add you from the DOR web app, then sign in again.</Text>
-        <TouchableOpacity style={[styles.pillButton, { marginTop: 24, alignSelf: 'flex-start' }]} onPress={onLogout}>
-          <Text style={styles.pillText}>Sign out</Text>
-        </TouchableOpacity>
-      </SafeAreaView>
-    );
-  }
-
-  if (loading) {
-    return (
-      <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <ActivityIndicator size="large" color="#E85D3F" />
-      </SafeAreaView>
-    );
-  }
+  let content: React.ReactNode;
+  if (booting) content = <View style={{ flex: 1, justifyContent: 'center', backgroundColor: colors.cream }}><Loading label="Opening DOR…" /></View>;
+  else if (!session) content = <LoginScreen onLoggedIn={setSession} />;
+  else if (!session.familyId || session.role !== 'PARENT') content = <Gate session={session} onJoined={setSession} onSignOut={signOut} />;
+  else content = <ParentApp session={session} onSignOut={signOut} />;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaProvider>
       <StatusBar style="dark" />
-      
-      {/* Voice Companion Modal */}
-      <Modal visible={isVoiceOpen} animationType="slide" presentationStyle="pageSheet">
-        <SafeAreaView style={{flex: 1, backgroundColor: '#FAFAF9', padding: 24}}>
-          <View style={{flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 40, marginTop: 20}}>
-            <Text style={{fontSize: 24, fontWeight: '700', color: '#2D2D2D'}}>Talk to DOR</Text>
-            <TouchableOpacity onPress={() => setIsVoiceOpen(false)} style={{padding: 8}}>
-              <Text style={{fontSize: 18, color: '#8C857B'}}>Close</Text>
-            </TouchableOpacity>
-          </View>
-          
-          <View style={{flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20}}>
-            <VoiceRecorder familyId={familyId} token={token} onTranscript={handleSendMessage} />
-
-            {chatLoading ? (
-              <ActivityIndicator size="large" color="#E85D3F" style={{marginBottom: 20}} />
-            ) : aiResponse ? (
-              <View style={{backgroundColor: 'white', padding: 24, borderRadius: 20, shadowColor: '#000', shadowOffset: {width: 0, height: 4}, shadowOpacity: 0.05, shadowRadius: 12}}>
-                <Text style={{fontSize: 20, color: '#2D2D2D', textAlign: 'center', lineHeight: 28}}>{aiResponse}</Text>
-              </View>
-            ) : (
-              <Text style={{fontSize: 22, color: '#8C857B', textAlign: 'center'}}>I'm listening, Maa. How can I help?</Text>
-            )}
-          </View>
-
-          <View style={{paddingBottom: 40}}>
-            <Text style={{fontSize: 14, color: '#8C857B', marginBottom: 12, textAlign: 'center'}}>Type or tap a quick action</Text>
-            <TextInput
-              style={{backgroundColor: 'white', borderRadius: 16, borderWidth: 1, borderColor: '#E6E2D6', padding: 16, fontSize: 18, marginBottom: 16}}
-              placeholder="Ask DOR anything"
-              value={chatMessage}
-              onChangeText={setChatMessage}
-              onSubmitEditing={() => handleSendMessage(chatMessage)}
-              returnKeyType="send"
-              accessibilityLabel="Message to DOR"
-            />
-            <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 12, justifyContent: 'center'}}>
-              <TouchableOpacity 
-                style={styles.pillButton}
-                onPress={() => handleSendMessage("I took my medicine")}
-              >
-                <Text style={styles.pillText}>"I took my medicine"</Text>
-              </TouchableOpacity>
-              <TouchableOpacity 
-                style={styles.pillButton}
-                onPress={() => handleSendMessage("When is my doctor appointment?")}
-              >
-                <Text style={styles.pillText}>"When is my doctor?"</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </SafeAreaView>
-      </Modal>
-
-      <ScrollView contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
-        
-        {/* Header Greeting */}
-        <View style={styles.header}>
-          <Text style={styles.greetingText}>Hello, {session.name} ❤️</Text>
-          <Text style={styles.subGreetingText}>{pulse?.health || "You're doing well today."}</Text>
-        </View>
-
-        {/* Dashboard Cards */}
-        <View style={styles.cardsContainer}>
-          
-          {/* Medicines Card */}
-          <TouchableOpacity style={[styles.card, styles.cardMedicines]} activeOpacity={0.8}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardIcon}>💊</Text>
-              <Text style={styles.cardTitle}>Medicines</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>{pulse?.medication || '—'}</Text>
-          </TouchableOpacity>
-
-          {/* Appointment Card */}
-          <TouchableOpacity style={[styles.card, styles.cardAppointment]} activeOpacity={0.8}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardIcon}>🩺</Text>
-              <Text style={styles.cardTitle}>Appointment</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>{pulse?.appointments || '—'}</Text>
-          </TouchableOpacity>
-
-          {/* Home Card */}
-          <TouchableOpacity style={[styles.card, styles.cardHome]} activeOpacity={0.8}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardIcon}>🏠</Text>
-              <Text style={styles.cardTitle}>Home</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>{pulse?.home || '—'}</Text>
-          </TouchableOpacity>
-
-          {/* Family Card */}
-          <TouchableOpacity style={[styles.card, styles.cardFamily]} activeOpacity={0.8}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardIcon}>❤️</Text>
-              <Text style={styles.cardTitle}>Family</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>Stay connected</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Today's doses */}
-        {doses.length > 0 && (
-          <View style={{marginTop: 8}}>
-            <Text style={[styles.cardTitle, {marginBottom: 12}]}>Today&apos;s medicines</Text>
-            {doses.map(d => (
-              <View key={`${d.medication_id}-${d.time_local}`} style={[styles.card, {width: '100%', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'}]}>
-                <View style={{flexShrink: 1}}>
-                  <Text style={styles.cardTitle}>{d.medication_name}</Text>
-                  <Text style={styles.cardSubtitle}>{d.dosage} · {d.time_local} · {d.status}</Text>
-                </View>
-                {d.status !== 'TAKEN' && d.status !== 'SKIPPED' && (
-                  <TouchableOpacity style={styles.pillButton} onPress={() => logDose(d.medication_id, 'TAKEN')} accessibilityRole="button" accessibilityLabel={`Mark ${d.medication_name} as taken`}>
-                    <Text style={styles.pillText}>Taken</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            ))}
-          </View>
-        )}
-
-        <TouchableOpacity onPress={onLogout} style={{alignSelf: 'center', padding: 12}}>
-          <Text style={{color: '#8C857B', fontSize: 16}}>Sign out</Text>
-        </TouchableOpacity>
-      </ScrollView>
-
-      {/* Floating Action Buttons */}
-      <View style={styles.fabContainer}>
-        {/* Voice Companion Button */}
-        <TouchableOpacity style={styles.voiceButton} activeOpacity={0.9} onPress={() => { setAiResponse(""); setIsVoiceOpen(true); }}>
-          <Text style={styles.voiceIcon}>🎙</Text>
-          <Text style={styles.voiceText}>TALK TO DOR</Text>
-        </TouchableOpacity>
-
-        {/* Emergency SOS Button */}
-        <SosButton onTriggered={triggerSOS} />
-      </View>
-    </SafeAreaView>
+      {content}
+    </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#FDFBF7', // Warm neutral background
-  },
-  scrollContent: {
-    padding: 24,
-    paddingBottom: 200, // Space for FABs
-  },
-  header: {
-    marginTop: 40,
-    marginBottom: 40,
-  },
-  greetingText: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: '#2D2D2D',
-    marginBottom: 8,
-  },
-  subGreetingText: {
-    fontSize: 20,
-    fontWeight: '500',
-    color: '#059669', // Reassuring green
-  },
-  cardsContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-  },
-  card: {
-    width: '47%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 20,
-    marginBottom: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 12,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: '#F2EFEA',
-  },
-  cardHeader: {
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    marginBottom: 12,
-  },
-  cardIcon: {
-    fontSize: 32,
-    marginBottom: 8,
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#2D2D2D',
-  },
-  cardSubtitle: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#8C857B',
-  },
-  
-  // Subtle tint backgrounds for different card types
-  cardMedicines: { backgroundColor: '#FFFFFF' },
-  cardAppointment: { backgroundColor: '#FFFFFF' },
-  cardHome: { backgroundColor: '#FFFFFF' },
-  cardFamily: { backgroundColor: '#FFFFFF' },
-
-  fabContainer: {
-    position: 'absolute',
-    bottom: 40,
-    left: 24,
-    right: 24,
-    gap: 16,
-  },
-  voiceButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#E85D3F', // Brand warm orange
-    paddingVertical: 20,
-    borderRadius: 100,
-    shadowColor: '#E85D3F',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 16,
-    elevation: 8,
-  },
-  voiceIcon: {
-    fontSize: 24,
-    marginRight: 12,
-    color: '#FFFFFF',
-  },
-  voiceText: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    letterSpacing: 1,
-  },
-  sosButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 2,
-    borderColor: '#EF4444', // Red for emergency
-    paddingVertical: 20,
-    borderRadius: 100,
-  },
-  sosIcon: {
-    fontSize: 24,
-    marginRight: 12,
-  },
-  sosText: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#EF4444',
-    letterSpacing: 1,
-  },
-  pillButton: {
-    backgroundColor: 'white',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E6E2D6',
-  },
-  pillText: {
-    fontSize: 16,
-    color: '#2D2D2D',
-    fontWeight: '500',
-  }
-});

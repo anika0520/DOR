@@ -55,10 +55,30 @@ class AppointmentStatus(str, enum.Enum):
 
 
 class SOSStatus(str, enum.Enum):
+    """CREATED (stored as ACTIVE for compatibility) -> ACKNOWLEDGED -> RESPONDER_ASSIGNED -> IN_PROGRESS -> RESOLVED | CANCELLED."""
     ACTIVE = "ACTIVE"
     ACKNOWLEDGED = "ACKNOWLEDGED"
+    RESPONDER_ASSIGNED = "RESPONDER_ASSIGNED"
+    IN_PROGRESS = "IN_PROGRESS"
     RESOLVED = "RESOLVED"
+    CANCELLED = "CANCELLED"
     FALSE_ALARM = "FALSE_ALARM"
+
+
+SOS_OPEN_STATUSES = (
+    SOSStatus.ACTIVE.value,
+    SOSStatus.ACKNOWLEDGED.value,
+    SOSStatus.RESPONDER_ASSIGNED.value,
+    SOSStatus.IN_PROGRESS.value,
+)
+
+
+class SOSCategory(str, enum.Enum):
+    MEDICAL = "MEDICAL"
+    FALL = "FALL"
+    SECURITY = "SECURITY"
+    FIRE = "FIRE"
+    OTHER = "OTHER"
 
 
 class TimelineSeverity(str, enum.Enum):
@@ -86,6 +106,8 @@ class OcrStatus(str, enum.Enum):
 class ServiceType(str, enum.Enum):
     ELECTRICITY_BILL = "ELECTRICITY_BILL"
     PLUMBING = "PLUMBING"
+    ELECTRICIAN = "ELECTRICIAN"
+    APPLIANCE_REPAIR = "APPLIANCE_REPAIR"
     MEDICINE_DELIVERY = "MEDICINE_DELIVERY"
     GROCERY = "GROCERY"
     TRANSPORT = "TRANSPORT"
@@ -93,10 +115,25 @@ class ServiceType(str, enum.Enum):
 
 
 class ServiceStatus(str, enum.Enum):
+    """PENDING -> ASSIGNED (provider accepted) -> IN_PROGRESS -> COMPLETED (provider reported) -> CONFIRMED (requester verified).
+
+    PAID is used by bill payments; CANCELLED is terminal from any open state.
+    """
     PENDING = "PENDING"
+    ASSIGNED = "ASSIGNED"
     IN_PROGRESS = "IN_PROGRESS"
     PAID = "PAID"
     COMPLETED = "COMPLETED"
+    CONFIRMED = "CONFIRMED"
+    CANCELLED = "CANCELLED"
+
+
+SERVICE_OPEN_STATUSES = (
+    ServiceStatus.PENDING.value,
+    ServiceStatus.ASSIGNED.value,
+    ServiceStatus.IN_PROGRESS.value,
+    ServiceStatus.COMPLETED.value,
+)
 
 
 class ContactRelationship(str, enum.Enum):
@@ -117,6 +154,7 @@ class PermissionModule(str, enum.Enum):
 class MessageType(str, enum.Enum):
     TEXT = "TEXT"
     AUDIO = "AUDIO"
+    PRESENCE = "PRESENCE"
 
 
 class DevicePlatform(str, enum.Enum):
@@ -199,6 +237,11 @@ class Medication(Base):
     reminder_times = Column(String, nullable=True)  # e.g. "08:00,21:00" (local time)
     is_active = Column(Boolean, default=True)
     stock = Column(Integer, default=30)
+    instructions = Column(Text, nullable=True)
+    start_date = Column(DateTime, nullable=True)
+    end_date = Column(DateTime, nullable=True)
+    prescribed_by = Column(String, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     source_document_id = Column(String, ForeignKey("documents.id"), nullable=True)
     created_at = Column(DateTime, default=utcnow)
     family = relationship("Family", back_populates="medications")
@@ -232,6 +275,10 @@ class Appointment(Base):
     status = Column(String, default=AppointmentStatus.UPCOMING.value)
     notes = Column(Text, nullable=True)
     reminder_sent_at = Column(DateTime, nullable=True)
+    transport_required = Column(Boolean, default=False, nullable=False)
+    outcome_notes = Column(Text, nullable=True)
+    follow_up_of_id = Column(String, ForeignKey("appointments.id"), nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     created_at = Column(DateTime, default=utcnow)
     family = relationship("Family", back_populates="appointments")
 
@@ -296,8 +343,34 @@ class SOSAlert(Base):
     escalation_level = Column(Integer, default=0, nullable=False)
     whatsapp_sent_at = Column(DateTime, nullable=True)
     ivr_called_at = Column(DateTime, nullable=True)
+    category = Column(String, default=SOSCategory.OTHER.value, nullable=False)
+    is_drill = Column(Boolean, default=False, nullable=False)
+    location_shared = Column(Boolean, default=False, nullable=False)
+    responder_contact_id = Column(String, ForeignKey("trusted_contacts.id"), nullable=True)
+    responder_user_id = Column(String, ForeignKey("users.id"), nullable=True)
+    responder_name = Column(String, nullable=True)
+    responder_phone = Column(String, nullable=True)
+    responder_assigned_at = Column(DateTime, nullable=True)
+    in_progress_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     created_at = Column(DateTime, default=utcnow)
     family = relationship("Family", back_populates="sos_alerts")
+    updates = relationship("SOSUpdate", order_by="SOSUpdate.created_at", cascade="all, delete-orphan")
+
+
+class SOSUpdate(Base):
+    """Append-only incident log: every state change, note and delivery result for an SOS."""
+    __tablename__ = "sos_updates"
+    __table_args__ = (Index("ix_sos_updates_alert_created", "alert_id", "created_at"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    alert_id = Column(String, ForeignKey("sos_alerts.id", ondelete="CASCADE"), nullable=False)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    actor_id = Column(String, ForeignKey("users.id"), nullable=True)
+    status = Column(String, nullable=True)
+    kind = Column(String, nullable=False)  # STATUS | NOTE | DELIVERY | ESCALATION
+    message = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class TimelineEvent(Base):
@@ -330,8 +403,60 @@ class ServiceRequest(Base):
     status = Column(String, default=ServiceStatus.PENDING.value, nullable=False)
     payment_reference = Column(String, nullable=True)
     paid_at = Column(DateTime, nullable=True)
+    address = Column(String, nullable=True)
+    preferred_time = Column(String, nullable=True)
+    provider_id = Column(String, ForeignKey("service_providers.id"), nullable=True)
+    provider_phone = Column(String, nullable=True)
+    assigned_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    confirmed_at = Column(DateTime, nullable=True)
+    confirmed_by = Column(String, ForeignKey("users.id"), nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    status_note = Column(Text, nullable=True)
+    history = Column(JSON, nullable=True)  # [{status, at, by, note}]
+    # A parent's "Pay this bill for me" request to the family
+    payment_requested_at = Column(DateTime, nullable=True)
+    payment_requested_by = Column(String, ForeignKey("users.id"), nullable=True)
+    # Pharmacy refill orders: the exact medicines and the prescription they were ordered from
+    document_id = Column(String, ForeignKey("documents.id"), nullable=True)
+    order_items = Column(JSON, nullable=True)  # [{medication_id, name, dosage, quantity}]
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ServiceProvider(Base):
+    """A family's own list of local helpers. Verification is a family member's explicit attestation."""
+    __tablename__ = "service_providers"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    phone = Column(String, nullable=False)
+    categories = Column(JSON, nullable=False, default=list)
+    area = Column(String, nullable=True)
+    notes = Column(Text, nullable=True)
+    is_verified = Column(Boolean, default=False, nullable=False)
+    verified_by = Column(String, ForeignKey("users.id"), nullable=True)
+    verified_at = Column(DateTime, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class AIPendingAction(Base):
+    """A consequential assistant action proposed by DOR that waits for the user's explicit confirmation."""
+    __tablename__ = "ai_pending_actions"
+    __table_args__ = (Index("ix_ai_pending_family_user", "family_id", "user_id", "status"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=True)
+    tool = Column(String, nullable=False)
+    arguments = Column(JSON, nullable=False, default=dict)
+    summary = Column(String, nullable=False)
+    status = Column(String, default="PENDING", nullable=False)  # PENDING | CONFIRMED | CANCELLED | EXPIRED | FAILED
+    result = Column(JSON, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+    resolved_at = Column(DateTime, nullable=True)
 
 
 class TrustedContact(Base):
@@ -373,6 +498,7 @@ class FamilyMessage(Base):
     audio_url = Column(String, nullable=True)
     audio_path = Column(String, nullable=True)
     audio_mime = Column(String, nullable=True)
+    client_id = Column(String, nullable=True, index=True)
     created_at = Column(DateTime, default=utcnow)
     sender = relationship("User")
 
@@ -444,6 +570,12 @@ class ParentProfile(Base):
     home_lng = Column(Float, nullable=True)
     radius_meters = Column(Integer, default=200, nullable=False)
     last_geofence_state = Column(String, nullable=True)  # HOME | AWAY, drives arrive/leave timeline events
+    # The parent's own choice to let their phone report location. None = never chosen (the first report
+    # from their device, after the OS permission prompt, turns it on); False = turned off, reports refused.
+    share_location = Column(Boolean, nullable=True)
+    # Soft "active today" signal: any interaction by the parent, no tracking needed
+    last_active_at = Column(DateTime, nullable=True)
+    last_activity = Column(String, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     user = relationship("User")
@@ -479,3 +611,158 @@ class Doctor(Base):
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     hospital = relationship("Hospital", back_populates="doctors")
+
+
+# ─── Family Voice Alarm ──────────────────────────────────────────
+
+class VoiceProfileStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    REVOKED = "REVOKED"
+
+
+class VoiceClipKind(str, enum.Enum):
+    PHRASE = "PHRASE"        # a reusable reminder phrase recorded by the voice owner
+    SAMPLE = "SAMPLE"        # free speech used only for consented custom voice synthesis
+    GENERATED = "GENERATED"  # audio produced by a consented synthesis provider for a specific reminder
+
+
+class ReminderCategory(str, enum.Enum):
+    MEDICATION = "MEDICATION"
+    APPOINTMENT = "APPOINTMENT"
+    FAMILY_REMINDER = "FAMILY_REMINDER"
+    CHECK_IN = "CHECK_IN"
+
+
+class VoiceProfile(Base):
+    """One family member's own voice, contributed with explicit consent for a parent's reminders.
+
+    Only the voice owner can record or upload audio for their profile, and only the owner can enable
+    custom voice synthesis. Revoking consent deletes every recording and generated asset.
+    """
+    __tablename__ = "voice_profiles"
+    __table_args__ = (Index("ix_voice_profiles_family", "family_id", "status"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    owner_user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    display_name = Column(String, nullable=False)          # how the parent sees it, e.g. "Anika (daughter)"
+    relationship_label = Column(String, nullable=True)     # e.g. "Daughter"
+    address_term = Column(String, nullable=True)           # how this person addresses the parent, e.g. "Maa"
+    status = Column(String, default=VoiceProfileStatus.ACTIVE.value, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)  # parents can switch a voice off without deleting it
+    consent_statement = Column(Text, nullable=False)
+    consent_version = Column(String, nullable=False)
+    consent_given_at = Column(DateTime, nullable=False)
+    consent_ip = Column(String, nullable=True)
+    consent_revoked_at = Column(DateTime, nullable=True)
+    synthesis_consent_at = Column(DateTime, nullable=True)
+    synthesis_provider = Column(String, nullable=True)
+    synthesis_voice_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    clips = relationship("VoiceClip", back_populates="profile", cascade="all, delete-orphan", passive_deletes=True)
+
+
+class VoiceClip(Base):
+    """An encrypted audio file belonging to a voice profile."""
+    __tablename__ = "voice_clips"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    profile_id = Column(String, ForeignKey("voice_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    phrase_key = Column(String, nullable=True)      # ReminderCategory value for PHRASE clips
+    transcript = Column(Text, nullable=True)        # what the owner said (shown to the parent)
+    cache_key = Column(String, nullable=True, index=True)  # GENERATED clips: hash of the rendered reminder text
+    storage_path = Column(String, nullable=False)
+    mime_type = Column(String, nullable=False)
+    size_bytes = Column(Integer, default=0, nullable=False)
+    sha256 = Column(String, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+    profile = relationship("VoiceProfile", back_populates="clips")
+
+
+class VoiceAlarmSettings(Base):
+    """A parent's Family Voice Alarm preferences (one row per parent)."""
+    __tablename__ = "voice_alarm_settings"
+    __table_args__ = (UniqueConstraint("family_id", "user_id", name="uq_voice_settings_user"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    default_profile_id = Column(String, ForeignKey("voice_profiles.id", ondelete="SET NULL"), nullable=True)
+    category_profiles = Column(JSON, nullable=False, default=dict)   # {category: profile_id | None}
+    category_enabled = Column(JSON, nullable=False, default=dict)    # {category: bool}
+    alarm_tone = Column(String, default="CHIME", nullable=False)     # CHIME | BELL | SOFT
+    vibrate = Column(Boolean, default=True, nullable=False)
+    snooze_minutes = Column(Integer, default=10, nullable=False)
+    repeat_count = Column(Integer, default=2, nullable=False)
+    repeat_interval_minutes = Column(Integer, default=5, nullable=False)
+    escalate_to_family = Column(Boolean, default=True, nullable=False)
+    quiet_hours_enabled = Column(Boolean, default=False, nullable=False)
+    quiet_start = Column(String, default="22:00", nullable=False)
+    quiet_end = Column(String, default="07:00", nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class VoiceAlarmEvent(Base):
+    """What happened when a reminder fired on the parent's device (idempotent by client_id)."""
+    __tablename__ = "voice_alarm_events"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_id", name="uq_voice_alarm_event_client"),
+        Index("ix_voice_alarm_events_family_created", "family_id", "created_at"),
+    )
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    reminder_key = Column(String, nullable=False)
+    category = Column(String, nullable=False)
+    action = Column(String, nullable=False)  # FIRED | SNOOZED | DISMISSED | COMPLETED | ESCALATED | FALLBACK_USED
+    profile_id = Column(String, nullable=True)
+    detail = Column(String, nullable=True)
+    client_id = Column(String, nullable=False)
+    occurred_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class FamilyReminder(Base):
+    """An important everyday reminder a family member sets for a parent (one-off or repeating)."""
+    __tablename__ = "family_reminders"
+    __table_args__ = (Index("ix_family_reminders_family_due", "family_id", "due_at"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    created_by = Column(String, ForeignKey("users.id"), nullable=True)
+    title = Column(String, nullable=False)
+    note = Column(Text, nullable=True)
+    category = Column(String, default=ReminderCategory.FAMILY_REMINDER.value, nullable=False)
+    due_at = Column(DateTime, nullable=False)
+    repeat = Column(String, default="NONE", nullable=False)  # NONE | DAILY | WEEKLY
+    is_active = Column(Boolean, default=True, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    completed_by = Column(String, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+
+# ─── Vitals ──────────────────────────────────────────────────────
+
+class VitalKind(str, enum.Enum):
+    BLOOD_PRESSURE = "BLOOD_PRESSURE"
+    BLOOD_SUGAR = "BLOOD_SUGAR"
+    WEIGHT = "WEIGHT"
+
+
+class VitalReading(Base):
+    """A simple at-home reading (BP, sugar, weight) logged by the parent or a family member."""
+    __tablename__ = "vital_readings"
+    __table_args__ = (Index("ix_vitals_family_kind_time", "family_id", "kind", "measured_at"),)
+    id = Column(String, primary_key=True, default=generate_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    systolic = Column(Integer, nullable=True)
+    diastolic = Column(Integer, nullable=True)
+    pulse = Column(Integer, nullable=True)
+    value = Column(Float, nullable=True)  # sugar mg/dL or weight kg
+    context = Column(String, nullable=True)  # sugar: FASTING | AFTER_MEAL | RANDOM
+    note = Column(String, nullable=True)
+    measured_at = Column(DateTime, nullable=False)
+    recorded_by = Column(String, ForeignKey("users.id"), nullable=True)
+    client_id = Column(String, nullable=True, unique=True)
+    created_at = Column(DateTime, default=utcnow)

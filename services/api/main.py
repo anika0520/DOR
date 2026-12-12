@@ -26,12 +26,14 @@ from routers import (
     directory,
     documents,
     family,
+    family_voice,
     health,
     location,
     messages,
     privacy,
     realtime,
     sos,
+    wellbeing,
 )
 
 VERSION = "1.0.0"
@@ -50,7 +52,10 @@ async def lifespan(app: FastAPI):
 
             db = SessionLocal()
             try:
-                seed.seed_if_empty(db)
+                if not seed.seed_if_empty(db):
+                    shifted = seed.rebase_demo_dates(db)
+                    if shifted:
+                        logger.info("Demo dates moved forward %d day(s)", shifted)
             finally:
                 db.close()
 
@@ -192,5 +197,7 @@ for _router in (
     realtime.router,
     location.router,
     directory.router,
+    family_voice.router,
+    wellbeing.router,
 ):
     app.include_router(_router)

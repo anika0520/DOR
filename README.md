@@ -1,137 +1,75 @@
 # DOR (डोर)
-> **“दूरियों के पार, अपनों से जुड़ी एक डोर.”**  
-> *A family presence & healthcare orchestration platform connecting distant children with aging parents.*
+> **“दूरियों के पार, अपनों से जुड़ी एक डोर.”**
+> A privacy-first family presence and care-coordination platform for children who live far from their parents.
 
----
+## What's in the box
 
-## 🌟 Overview
+| Surface | Who it's for | Highlights |
+|---|---|---|
+| **Child web dashboard** (`/dashboard`) | Sons, daughters, relatives | Family Pulse (with *Active today* and health alerts), paged timeline, health-reading trends, Vault questions and *what this prescription changes*, one-tap medicine refill, pay requests from parents, home-area setup, medicines + adherence charts, appointments & follow-ups, SOS tracking, home-help requests & providers, document vault, messages/voice notes/presence, notifications inbox, family & invitations, trusted contacts, "what's shared with me", **Family Voice studio** |
+| **Parent web app** (`/parent`) | Parents (large, warm, simple) | Daily overview, today's doses, Ask DOR, SOS, **Who's coming today** (helper, phone, big green *Work is done*), **Pay this bill for me**, health readings (BP / sugar / weight), family messages & check-ins, Privacy Centre, Family Voice Alarm settings, **Display & language** (Hindi, Odia, Marathi, Tamil, Bengali, text-size slider, high contrast, read this page aloud, own location-sharing switch) |
+| **Parent mobile app** (`apps/mobile`, Expo SDK 57) | Parents | Home (read aloud), dose tracking, Ask DOR (voice/text, explicit confirmations), full SOS flow, help requests with Who's coming / Work is done / Pay this bill for me, health readings, display & language settings, foreground-only location sharing, messages & check-ins, Privacy Centre, **Family Voice Alarm** with local notifications that ring offline |
+| **API** (`services/api`, FastAPI) | Everything above | OTP auth, families, care workflows, SOS lifecycle, AI tools with confirmations, documents/RAG, realtime WebSocket, Family Voice |
 
-DOR is an elder-care and family-connection platform designed specifically for children who live in different cities or countries from their aging parents. Rather than invasive surveillance cameras, DOR creates continuous, respectful, and intelligent presence through:
+### Family Voice Alarm
+Children and relatives record short reminder phrases **in their own voice, with explicit consent**. When a medicine, doctor visit, family reminder or daily check-in is due, the parent's phone plays a gentle tone, then the familiar recorded phrase, then reads the variable details (medicine name, time) in the phone's ordinary, clearly-labelled voice. A consented custom voice service (ElevenLabs) can speak whole reminders, but only when an administrator enables it **and** the voice owner separately opts in. Recordings are encrypted at rest; only the owner and parents can hear them; withdrawing consent erases every recording, generated clip and provider voice. Details: [docs/FAMILY_VOICE.md](docs/FAMILY_VOICE.md).
 
-1. **Family Pulse:** Live, aggregated health indicators (Medication adherence, doctor appointments, home check-ins, vitals).
-2. **Medication State Machine:** Dose scheduling, stock depletion tracking, refill alerts, and Taken / Missed logs.
-3. **Emergency SOS System:** Instant family broadcast, acknowledgement tracking, and documented resolution lifecycle.
-4. **Context-Aware AI Voice Companion:** Caring Hindi/English conversational assistant capable of answering questions about medicines and doctor visits while logging actions directly to the family timeline.
-5. **DOR Activity Timeline:** Chronological family event log with severity indicators and actor attribution.
-
----
-
-## 📁 Repository Structure
-
+## Repository layout
 ```
-DOR/
-├── apps/
-│   ├── web/                    # Next.js 16 (Turbopack) web application for children & family
-│   │   ├── src/app/
-│   │   │   ├── page.tsx        # One-tap demo login with OTP verification
-│   │   │   ├── dashboard/      # Full interactive family dashboard
-│   │   │   └── family/setup/   # Create or join family groups via invite code
-│   │   └── package.json
-│   └── mobile/                 # React Native / Expo app for parents
-│       └── App.tsx             # Large touch targets, voice interface, and SOS button
-├── services/
-│   └── api/                    # FastAPI backend
-│       ├── main.py             # Core API endpoints & workflows
-│       ├── models.py           # SQLAlchemy domain models
-│       ├── schemas.py          # Pydantic v2 schemas & validations
-│       ├── auth.py             # JWT authentication & access verification
-│       ├── database.py         # Database engine & session setup
-│       ├── seed.py             # High-fidelity realistic demo data seeder
-│       └── dor.db              # SQLite database (clean schema)
-├── tests/
-│   └── test_api.py             # Automated unit & workflow integration test suite
-└── README.md
+apps/web        Next.js 16 web app: sign-in, family setup, child dashboard, parent app
+apps/mobile     Expo SDK 57 parent app (React Navigation)
+services/api    FastAPI + SQLAlchemy + Alembic (SQLite in dev, PostgreSQL in prod)
+services/workers Background jobs (escalations, reminders, briefings)
+tests           Backend pytest suite
+docs            Architecture, API, privacy, testing, Family Voice, screenshots
 ```
 
----
-
-## 🚀 Quick Start Guide
-
-### 1. Prerequisites
-- Python 3.9+
-- Node.js 18+ & npm
-
-### 2. Backend Setup & Run
-
+## Local development
 ```bash
+# 1. API (Python 3.12+)
 cd services/api
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt          # includes cryptography (voice encryption)
+uvicorn main:app --reload --port 8000        # dev mode seeds the demo Sharma family on first start
+#    Existing database? apply the new tables:  alembic upgrade head
 
-# Create & activate virtual environment (if not already done)
-python3 -m venv .venv
-source .venv/bin/activate
+# 2. Web
+cd apps/web && npm install && npm run dev     # http://localhost:3000
 
-# Install requirements
-pip install -r <(echo "fastapi uvicorn sqlalchemy pydantic PyJWT pytest httpx")
-
-# Seed database with demo family data
-python seed.py
-
-# Start FastAPI server
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+# 3. Mobile (development build required, see below)
+cd apps/mobile && npx expo run:android
 ```
 
-The backend API will be running at `http://localhost:8000`.  
-- Interactive API Docs: `http://localhost:8000/docs`
-- Health check: `http://localhost:8000/health`
+### Demo accounts (demo mode only — the OTP is shown on screen)
+| Account | Phone | Lands on |
+|---|---|---|
+| Meena Sharma (mother) | 9999999999 | `/parent` and the mobile app |
+| Anika Sharma (daughter) | 8888888888 | `/dashboard` |
+| Rohan Sharma (son) | 7777777777 | `/dashboard` |
 
-### 3. Frontend Setup & Run
+Invite code for the demo family: `DOR-1234`. Each start in demo mode moves the demo family's dates forward to today, so appointments and doses never look stale (`python seed.py --reset` starts over).
 
-```bash
-cd apps/web
+**Languages:** Parent Mode's interface is available in English, हिन्दी, ଓଡ଼ିଆ, मराठी, தமிழ் and বাংলা. Odia, Marathi, Tamil and Bengali are first drafts that need review by native speakers; text written by the server (pulse story, DOR's answers) stays in English or Hindi. No voice profiles are seeded — sign in as Anika or Rohan, open **Family Voice**, consent and record.
 
-# Install dependencies
-npm install
+### Demo walkthrough (10 minutes)
+1. Sign in as **Anika** → Family Voice → create your voice profile (consent) → record the medicine phrase.
+2. Sign in as **Meena** (another browser profile) → Family Voice → choose Anika for medicine reminders → **Save** → press **Hear it** on an upcoming reminder.
+3. As Meena press **SOS** → "I fell" → send. As Anika open **SOS**, press **I'm on it**, assign Sunita Patel, then resolve. Meena's home shows each state live.
+4. As Meena open **Privacy** and switch off "Can see" Medicines for Rohan; as Rohan, Medicines now shows a privacy notice (enforced by the API) and Meena's access history records the blocked attempt.
+5. On the phone app, sign in as Meena: reminders are scheduled locally; the alarm screen offers **I took it / Snooze / Dismiss**.
 
-# Start development server
-npm run dev
-```
+## External credentials (all optional; DOR degrades gracefully)
+| Capability | Variables | Without it |
+|---|---|---|
+| SMS OTP & SOS SMS | `SMS_PROVIDER`, Twilio / Fast2SMS keys | Demo mode shows OTP; SMS skipped |
+| LLM for Ask DOR | `GEMINI_API_KEY` or `OPENAI_API_KEY` | Built-in rule-based assistant |
+| Speech-to-text | OpenAI / Gemini keys | Web uses browser speech recognition; mobile asks the parent to type |
+| Custom voice synthesis | `VOICE_CLONING_ENABLED=true` + `ELEVENLABS_API_KEY` | Recorded phrases + phone voice (default) |
+| Voice encryption key | `VOICE_ENCRYPTION_KEY` (Fernet) | Derived from `SECRET_KEY` — set a dedicated key in production |
+| Push | `EXPO_ACCESS_TOKEN`, FCM / VAPID | In-app inbox + realtime only |
+| WhatsApp/IVR escalation, Razorpay (cards + UPI via Checkout) | see `services/api/.env.example` | Skipped / demo payments (clearly labelled, no money moves) |
 
-Open your browser at `http://localhost:3000`.
-
----
-
-## 🔑 Demo Login Accounts
-
-On the login page (`http://localhost:3000`), you can click either pre-configured account:
-
-| Role | Name | Phone Number | Demo OTP |
-|---|---|---|---|
-| **Child (Daughter)** | Anika Sharma | `+918888888888` | `123456` |
-| **Parent (Mother)** | Meena Sharma | `+919999999999` | `123456` |
-
-**Family Invite Code:** `DOR-1234`
-
----
-
-## 🧪 Running Automated Tests
-
-Run the backend test suite:
-
-```bash
-cd services/api
-source .venv/bin/activate
-pytest -v ../../tests/test_api.py
-```
-
-Tests cover:
-- Health and database readiness
-- Phone OTP login & JWT token generation
-- Family dynamic pulse aggregation
-- Medication logging & stock decrement
-- Appointment scheduling & lifecycle transitions
-- Emergency SOS trigger, acknowledgement, and resolution
-- Real context-aware AI Companion intent resolution
-
----
-
-## 🛡️ Security & Architecture Highlights
-
-- **JWT Authentication:** Stateless, signed bearer tokens with configurable expiration.
-- **Role Verification:** Family-scoped membership checks preventing insecure direct object references (IDOR).
-- **Graceful Fallbacks:** Backward-compatible endpoints supporting both mobile companion apps and web portals.
-- **Clean Separation:** Pydantic v2 validation contracts, SQLAlchemy ORM persistence, and clean decoupled services.
-
----
+No third-party keys ship with the repo (they are deliberately empty), so a fresh checkout runs everything in demo or local mode.
 
 ## Production deployment
 
@@ -152,14 +90,11 @@ docker compose up --build
 The API container runs Alembic migrations on start. Web is served on `:3000`, API on `:8000`.
 
 ### Mobile
+The parent app uses native modules (notifications with custom sounds, audio, location) that **Expo Go does not fully support**; use a development build:
 ```bash
-cd apps/mobile && npx expo start
+cd apps/mobile && npx expo run:android   # or: npx expo run:ios, or eas build --profile development
 ```
-Sign in with a phone number + OTP. Push tokens are registered with `/devices`; replies from DOR are spoken with `expo-speech`.
+Set `EXPO_PUBLIC_API_URL` to an address the phone can reach. Push tokens are registered with `/devices`.
 
 ### Tests and checks
-```bash
-cd services/api && .venv/bin/python -m pytest ../../tests   # backend
-cd apps/web && npx tsc --noEmit && npx eslint src && npm run build  # web
-cd apps/mobile && npx tsc --noEmit                                   # mobile
-```
+See [docs/TESTING.md](docs/TESTING.md).

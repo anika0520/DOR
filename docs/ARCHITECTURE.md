@@ -11,8 +11,8 @@ The project is structured as a monorepo to promote code reuse and maintain a con
 ```
 dor/
 ├── apps/
-│   ├── mobile/         # React Native (Expo) app for Parents & Children
-│   └── web/            # Next.js web application for Children & Admins
+│   ├── mobile/         # Expo SDK 57 parent app (React Navigation, expo-notifications/audio/location)
+│   └── web/            # Next.js 16 app: sign-in, family setup, child dashboard (/dashboard), parent app (/parent)
 ├── services/
 │   ├── api/            # Python FastAPI core backend
 │   └── workers/        # Python background workers (Celery/ARQ) for async tasks
@@ -28,8 +28,9 @@ dor/
 ## 3. Technology Stack
 
 ### Client Applications
-*   **Mobile (Parent & Child):** React Native, Expo, TypeScript, Expo Router, NativeWind (Tailwind), Reanimated, Zustand (State), TanStack Query (Data fetching).
-*   **Web Dashboard (Child & Admin):** Next.js, TypeScript, Tailwind CSS, shadcn/ui, Framer Motion, Recharts.
+*   **Mobile (Parent):** Expo SDK 57, React Native 0.86, TypeScript, React Navigation (tabs + stack), StyleSheet design tokens (`src/theme.ts`), expo-notifications (local voice alarms), expo-audio (recording/playback), expo-file-system (offline cache + outbox), expo-location (SOS consent), expo-secure-store (session).
+*   **Web (Child dashboard & Parent app):** Next.js 16 (App Router, client components), React 19, Tailwind CSS 4 design tokens in `globals.css`, lucide icons, self-hosted variable fonts. Data via `src/lib/api.ts` + `useResource` (localStorage cache for offline viewing) and a WebSocket live-refresh hook; the dashboard is split into section modules under `src/components/dashboard/`.
+*   **Family Voice Alarm:** see [FAMILY_VOICE.md](FAMILY_VOICE.md).
 
 ### Backend Services
 *   **API Framework:** Python, FastAPI, Pydantic (Validation), SQLAlchemy (ORM).

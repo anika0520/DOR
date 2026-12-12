@@ -1,41 +1,30 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
+import { ToastProvider } from "@/components/dor/ui";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+// Self-hosted (OFL) variable fonts: builds and Docker images never depend on reaching Google Fonts.
+const body = localFont({ src: "./fonts/PlusJakartaSans-Variable.woff2", variable: "--font-body", weight: "200 800", display: "swap" });
+const display = localFont({ src: "./fonts/Fraunces-Variable.woff2", variable: "--font-display-face", weight: "100 900", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "DOR — दूरियों के पार, अपनों से जुड़ी एक डोर",
-  description: "DOR is a family-presence and elder-care platform connecting distant children with aging parents through intelligent presence, proactive medication workflows, and emergency safety.",
-  keywords: ["DOR", "Elder Care", "Family Health", "Medication Tracking", "Emergency SOS", "Remote Family"],
-  authors: [{ name: "DOR Team" }],
+  title: "DOR — A way to be there, even when you can't be there",
+  description:
+    "DOR is a privacy-first family presence platform that helps families stay connected and coordinate care when parents and children live in different cities.",
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  themeColor: "#fbf7f1",
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col font-sans bg-[#FDFBF7] text-[#2D2D2D]">{children}</body>
+    <html lang="en" className={`${body.variable} ${display.variable} h-full`}>
+      <body className="min-h-full font-sans">
+        <ToastProvider>{children}</ToastProvider>
+      </body>
     </html>
   );
 }

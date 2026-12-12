@@ -1,144 +1,113 @@
 @import "tailwindcss";
-@custom-variant dark (&:is(.dark *));
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+/* ── DOR design tokens ────────────────────────────────────────────
+   Warm terracotta (care, action) · cream (home, calm) · deep ink (trust).
+   Status colours are reserved for meaning: sage = okay, amber = needs a look,
+   crimson = urgent. Never use them decoratively. */
+@theme {
+  --color-cream: #fbf7f1;
+  --color-sand: #f4ede3;
+  --color-linen: #e9e0d3;
+  --color-stone: #8a8275;
+  --color-ink: #1d2230;
+  --color-ink-soft: #464c5b;
+
+  --color-terra: #c4553b;
+  --color-terra-deep: #a3402a;
+  --color-terra-soft: #f8e6de;
+
+  --color-sage: #3f7a55;
+  --color-sage-soft: #e4f0e7;
+  --color-amber: #a86a12;
+  --color-amber-soft: #fbefd6;
+  --color-crimson: #b42318;
+  --color-crimson-soft: #fde8e5;
+  --color-sky: #2f6a8f;
+  --color-sky-soft: #e2eef6;
+
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, "Noto Sans Devanagari", sans-serif;
+  --font-display: var(--font-display-face), ui-serif, Georgia, serif;
+
+  --shadow-card: 0 1px 2px rgb(29 34 48 / 0.04), 0 10px 30px -18px rgb(29 34 48 / 0.18);
+  --shadow-lift: 0 2px 4px rgb(29 34 48 / 0.06), 0 18px 40px -20px rgb(29 34 48 / 0.28);
+
+  --animate-rise: rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-pulse-ring: pulse-ring 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgb(180 35 24 / 0.45); }
+  70% { box-shadow: 0 0 0 18px rgb(180 35 24 / 0); }
+  100% { box-shadow: 0 0 0 0 rgb(180 35 24 / 0); }
 }
 
 :root {
-  --dor-font-scale: 1;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  /* Parent Mode text-size slider (0.9 – 1.5). Everything is sized in rem, so the whole UI scales. */
+  --dor-scale: 1;
+  color-scheme: light;
 }
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+html {
+  font-size: calc(16px * var(--dor-scale));
+  background: var(--color-cream);
 }
 
-@layer base {
-  * {
-    border-color: var(--border);
-  }
-  body {
-    background-color: var(--background);
-    color: var(--foreground);
-  }
-  html {
-    font-family: var(--font-sans);
-      font-size: calc(16px * var(--dor-font-scale));
+body {
+  background: var(--color-cream);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--color-terra-soft);
+  color: var(--color-terra-deep);
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--color-terra) 55%, transparent);
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
-  html[data-contrast="high"] {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0 0 0);
-    --muted-foreground: oklch(0.25 0 0);
-    --border: oklch(0.2 0 0);
-  }
+.scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--color-linen) transparent; }
 
-  button, input, a, select, textarea {
-    &:focus-visible {
-      outline: 3px solid var(--ring);
-      outline-offset: 2px;
-    }
-  }
+/* High contrast (Parent Mode → Display & language). The palette tokens are redefined, so every
+   Tailwind colour utility follows; links get underlines and borders get heavier. */
+html[data-contrast="high"] {
+  --color-cream: #ffffff;
+  --color-sand: #f0f0f0;
+  --color-linen: #5c5c5c;
+  --color-stone: #2e2e2e;
+  --color-ink: #000000;
+  --color-ink-soft: #111111;
+  --color-terra: #8f2a12;
+  --color-terra-deep: #6e1e0b;
+  --color-terra-soft: #ffe3d6;
+  --color-sage: #145a2c;
+  --color-sage-soft: #d9f2e1;
+  --color-amber: #6b4000;
+  --color-amber-soft: #fff0c7;
+  --color-crimson: #9b0d05;
+  --color-crimson-soft: #ffe0dc;
+  --color-sky: #0b4a72;
+  --color-sky-soft: #dcecf8;
+}
+html[data-contrast="high"] body { background: #ffffff; }
+html[data-contrast="high"] a { text-decoration: underline; text-underline-offset: 3px; }
+html[data-contrast="high"] .shadow-card,
+html[data-contrast="high"] .shadow-lift { box-shadow: 0 0 0 2px #000 !important; }
+html[data-contrast="high"] :focus-visible { outline: 4px solid #000; outline-offset: 3px; }
+html[data-contrast="high"] ::placeholder { color: #3a3a3a; opacity: 1; }

@@ -323,8 +323,15 @@ def test_ai_companion_context_awareness(client):
 def test_ai_local_hindi_and_dose_logging_via_tools(client, child):
     res = client.post("/family/default/ai/chat", headers=H(child), json={"message": "Maine amlodipine le li"})
     data = res.json()
-    assert any("Amlodipine" in a for a in data["actions_taken"])
+    assert data["actions_taken"] == []  # proposed, not executed
     assert "Amlodipine" in data["response"]
+    [pending] = data["pending_actions"]
+    assert pending["tool"] == "log_medication_dose" and "Amlodipine" in pending["summary"]
+
+    confirmed = client.post(f"/family/default/ai/actions/{pending['id']}/confirm", headers=H(child)).json()
+    assert confirmed["status"] == "CONFIRMED"
+    assert any("Amlodipine" in a for a in confirmed["actions_taken"])
+    assert client.post(f"/family/default/ai/actions/{pending['id']}/confirm", headers=H(child)).status_code == 409
 
     question = client.post("/family/default/ai/chat", headers=H(child), json={"message": "Maa ne amlodipine li?"}).json()
     assert question["actions_taken"] == []  # a question must not log a dose
@@ -337,7 +344,12 @@ def test_ai_no_false_sos_but_real_sos_works(client, child, family_id):
     assert len(client.get(f"{fam(family_id)}/sos/active").json()) == before
 
     urgent = client.post("/family/default/ai/chat", headers=H(child), json={"message": "gir gayi, madad karo"}).json()
-    assert "Triggered Emergency SOS" in urgent["actions_taken"]
+    assert "112" in urgent["response"]
+    [pending] = urgent["pending_actions"]
+    assert pending["tool"] == "trigger_emergency_sos"
+    assert len(client.get(f"{fam(family_id)}/sos/active").json()) == before  # nothing sent until confirmed
+    confirmed = client.post(f"/family/default/ai/actions/{pending['id']}/confirm", headers=H(child)).json()
+    assert "Triggered Emergency SOS" in confirmed["actions_taken"]
     active = client.get(f"{fam(family_id)}/sos/active").json()
     assert len(active) == before + 1
     for alert in active:
@@ -362,15 +374,20 @@ def test_ai_cloud_provider_tool_loop_and_fallback(client, child, monkeypatch):
     def fake_gemini(system, history, message, ctx):
         assert "DOR" in system and "tools" not in system.lower() or True
         result = run_tool(ctx, "log_medication_dose", {"medication_name": "metformin", "status": "TAKEN"})
-        assert result["ok"]
+        assert result["status"] == "awaiting_user_confirmation"
         run_tool(ctx, "schedule_appointment", {"doctor_name": "Sunita Mishra", "date_time": "2031-02-03T17:00:00", "specialty": "ENT"})
-        return "Done, I have noted the dose and booked the visit."
+        return "Shall I note the dose and book the visit? Please confirm."
 
     monkeypatch.setattr(ai_engine, "run_gemini", fake_gemini)
     res = client.post("/family/default/ai/chat", headers=H(child), json={"message": "I took metformin and book ENT on 3 Feb 5pm"}).json()
     assert res["provider"] == "gemini"
-    assert "Recorded Metformin 500mg dose as TAKEN" in res["actions_taken"]
-    assert any("Scheduled appointment" in a for a in res["actions_taken"])
+    assert res["actions_taken"] == []
+    assert {p["tool"] for p in res["pending_actions"]} == {"log_medication_dose", "schedule_appointment"}
+    actions = []
+    for p in res["pending_actions"]:
+        actions += client.post(f"/family/default/ai/actions/{p['id']}/confirm", headers=H(child)).json()["actions_taken"]
+    assert "Recorded Metformin 500mg dose as TAKEN" in actions
+    assert any("Scheduled appointment" in a for a in actions)
 
     def broken(*_a, **_k):
         raise RuntimeError("upstream down")

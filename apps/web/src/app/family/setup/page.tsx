@@ -1,260 +1,235 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { Button } from '@/components/ui/button';
-import { useRouter } from 'next/navigation';
-import { apiFetch, type SessionUser } from '@/lib/api';
-import { Users, Copy, Check, ArrowRight, ArrowLeft } from 'lucide-react';
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, ArrowRight, Check, Copy, Home, KeyRound, LogOut, Share2, Users } from "lucide-react";
+import { api, clearSession, errorMessage, getSession, homeFor, saveSession, type SessionUser } from "@/lib/api";
+import { firstName } from "@/lib/format";
+import { Button, Card, cx, ErrorState, Field, FullPageLoader, inputClass, Logo, useToast } from "@/components/dor/ui";
+
+type Mode = "choose" | "create" | "join" | "created";
 
 export default function FamilySetup() {
-  const [mode, setMode] = useState<'select' | 'create' | 'join' | 'success'>('select');
-  const [familyName, setFamilyName] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
-  const [generatedCode, setGeneratedCode] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState('');
-  const [user, setUser] = useState<SessionUser | null>(null);
-  
   const router = useRouter();
+  const toast = useToast();
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [mode, setMode] = useState<Mode>("choose");
+  const [name, setName] = useState("");
+  const [city, setCity] = useState("");
+  const [code, setCode] = useState("");
+  const [created, setCreated] = useState<{ family_id: string; family_name: string; invite_code: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const userData = localStorage.getItem('user');
-    if (!userData) {
-      router.push('/');
+    const session = getSession();
+    if (!session || !localStorage.getItem("token")) {
+      router.replace("/");
       return;
     }
-    const parsed = JSON.parse(userData);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setUser(parsed);
-    if (parsed.family_id) {
-      // Already has family
-      router.push('/dashboard');
+    if (session.family_id) {
+      router.replace(homeFor(session));
+      return;
     }
+    queueMicrotask(() => {
+      setUser(session);
+      setName(`${session.name.split(/\s+/).slice(-1)[0]} Family`);
+    });
   }, [router]);
 
-  const handleCreateFamily = async () => {
-    if (!familyName.trim() || !user) {
-      setError("Please enter a family name");
-      return;
-    }
-    setError('');
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await apiFetch("/family/create", {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          ...(token ? { "Authorization": `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ user_id: user.user_id, name: familyName.trim() })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setGeneratedCode(data.invite_code);
-        
-        const updatedUser = { ...user, family_id: data.family_id };
-        localStorage.setItem('user', JSON.stringify(updatedUser));
-        setUser(updatedUser);
-        
-        setMode('success');
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData.detail || "Failed to create family group");
-      }
-    } catch (e) {
-      setError("Network error while creating family");
-    }
-    setLoading(false);
+  if (!user) return <FullPageLoader />;
+
+  const finish = (familyId: string) => {
+    const next = { ...user, family_id: familyId };
+    saveSession(next);
+    router.push(homeFor(next));
   };
 
-  const handleJoinFamily = async (codeToJoin?: string) => {
-    const code = (codeToJoin || inviteCode).trim().toUpperCase();
-    if (!code || !user) {
-      setError("Please enter an invite code");
-      return;
-    }
-    setError('');
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (name.trim().length < 2) return setError("Give your family a name, e.g. “Sharma Family”.");
     setLoading(true);
+    setError(null);
     try {
-      const token = localStorage.getItem('token');
-      const res = await apiFetch("/family/join", {
+      const res = await api<{ family_id: string; family_name: string; invite_code: string }>("/family/create", {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          ...(token ? { "Authorization": `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ user_id: user.user_id, invite_code: code })
+        json: { name: name.trim(), city: city.trim() || null },
       });
-      if (res.ok) {
-        const data = await res.json();
-        const updatedUser = { ...user, family_id: data.family_id };
-        localStorage.setItem('user', JSON.stringify(updatedUser));
-        setUser(updatedUser);
-        router.push('/dashboard');
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData.detail || "Invalid invite code. Try DOR-1234");
-      }
-    } catch (e) {
-      setError("Network error while joining family");
+      saveSession({ ...user, family_id: res.family_id });
+      setCreated(res);
+      setMode("created");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const handleCopyCode = () => {
-    navigator.clipboard.writeText(generatedCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const join = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = code.trim().toUpperCase().replace(/\s+/g, "");
+    if (clean.length < 4) return setError("Enter the invite code you were sent, like DOR-7KQ2M9.");
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api<{ family_id: string; family_name: string }>("/family/join", { method: "POST", json: { invite_code: clean } });
+      toast(`Welcome to ${res.family_name}`);
+      finish(res.family_id);
+    } catch (err) {
+      setError(errorMessage(err));
+      setLoading(false);
+    }
   };
+
+  const inviteText = created
+    ? `Join ${created.family_name} on DOR so we can look after each other together. Sign in to DOR, choose “Join a family” and enter code ${created.invite_code}.`
+    : "";
 
   return (
-    <div className="min-h-screen bg-[#FDFBF7] flex flex-col items-center justify-center p-4 font-sans text-[#2D2D2D]">
-      <div className="w-full max-w-md bg-white rounded-3xl p-8 shadow-[0_8px_30px_rgb(0,0,0,0.06)] border border-[#F2EFEA]">
-        
-        <div className="text-center space-y-2 mb-8">
-          <div className="w-12 h-12 rounded-2xl bg-[#FFF5F2] text-[#E85D3F] flex items-center justify-center mx-auto mb-3">
-            <Users className="w-6 h-6" />
-          </div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-[#1A1A1A]">Family Setup</h1>
-          <p className="text-[#8C857B] font-medium text-sm">Connect your parents and loved ones on DOR.</p>
-        </div>
+    <main className="min-h-screen bg-cream">
+      <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-6">
+        <Logo />
+        <button
+          onClick={() => {
+            clearSession();
+            router.replace("/");
+          }}
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-stone hover:text-ink"
+        >
+          <LogOut className="h-4 w-4" aria-hidden /> Sign out
+        </button>
+      </header>
 
-        {error && (
-          <div className="mb-6 p-3 bg-red-50 border border-red-200 text-red-600 text-sm rounded-xl">
-            {error}
-          </div>
-        )}
+      <section className="mx-auto max-w-3xl px-6 pb-16 pt-4">
+        <p className="text-sm font-semibold uppercase tracking-wider text-terra-deep">Family setup</p>
+        <h1 className="mt-2 font-display text-4xl font-semibold tracking-tight text-ink">
+          {mode === "created" ? "Your family is ready" : `Welcome, ${firstName(user.name)}`}
+        </h1>
+        <p className="mt-2 max-w-xl text-lg text-stone">
+          {mode === "created"
+            ? "Invite the rest of the family with this code. Parents stay in control of what everyone can see."
+            : "DOR works around one family circle — parents and the children who care for them, wherever they live."}
+        </p>
 
-        {mode === 'select' && (
-          <div className="space-y-4">
-            <Button 
-              onClick={() => { setError(''); setMode('create'); }}
-              className="w-full bg-[#E85D3F] hover:bg-[#D44B2E] text-white py-6 rounded-xl font-semibold text-base shadow-sm"
-            >
-              Create a New Family Group
-            </Button>
-            <Button 
-              onClick={() => { setError(''); setMode('join'); }}
-              variant="outline"
-              className="w-full border border-[#E6E2D6] text-[#2D2D2D] py-6 rounded-xl font-semibold text-base hover:bg-[#FAFAF9]"
-            >
-              Join Existing Family with Code
-            </Button>
-
-            <div className="pt-4 border-t border-[#F2EFEA] text-center">
-              <button 
-                onClick={() => handleJoinFamily('DOR-1234')}
-                className="text-xs text-[#8C857B] hover:text-[#E85D3F] font-medium transition-colors"
-              >
-                Quick Join: Sharma Family (Code: DOR-1234)
-              </button>
-            </div>
-          </div>
-        )}
-
-        {mode === 'create' && (
-          <div className="space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-xl font-bold text-[#1A1A1A]">Create Family</h2>
-              <p className="text-sm text-[#8C857B]">Give your family group a name (e.g. The Sharmas)</p>
-            </div>
-            <div className="space-y-4">
-              <input 
-                type="text" 
-                placeholder="e.g. Sharma Family" 
-                value={familyName}
-                onChange={(e) => setFamilyName(e.target.value)}
-                className="w-full px-4 py-3.5 rounded-xl border border-[#E6E2D6] bg-[#FAFAF9] focus:outline-none focus:ring-2 focus:ring-[#E85D3F]/20 focus:border-[#E85D3F] font-medium"
-              />
-              <Button 
-                onClick={handleCreateFamily}
-                disabled={loading}
-                className="w-full bg-[#E85D3F] hover:bg-[#D44B2E] text-white py-6 rounded-xl font-semibold text-base shadow-sm"
-              >
-                {loading ? "Creating..." : "Create Family Group"}
-              </Button>
-              <button 
-                onClick={() => { setError(''); setMode('select'); }} 
-                className="w-full text-sm text-[#8C857B] hover:text-[#2D2D2D] flex items-center justify-center gap-1 font-medium pt-1"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" /> Back
-              </button>
-            </div>
-          </div>
-        )}
-
-        {mode === 'join' && (
-          <div className="space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-xl font-bold text-[#1A1A1A]">Join Family</h2>
-              <p className="text-sm text-[#8C857B]">Enter the invite code shared by your family member</p>
-            </div>
-            <div className="space-y-4">
-              <input 
-                type="text" 
-                placeholder="DOR-1234" 
-                value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                className="w-full px-4 py-3.5 rounded-xl border border-[#E6E2D6] bg-[#FAFAF9] focus:outline-none focus:ring-2 focus:ring-[#E85D3F]/20 focus:border-[#E85D3F] text-center font-mono font-bold text-xl tracking-wider uppercase"
-              />
-              <Button 
-                onClick={() => handleJoinFamily()}
-                disabled={loading}
-                className="w-full bg-[#E85D3F] hover:bg-[#D44B2E] text-white py-6 rounded-xl font-semibold text-base shadow-sm"
-              >
-                {loading ? "Joining..." : "Join Family Group"}
-              </Button>
-              <div className="flex items-center justify-between text-xs text-[#8C857B] pt-1">
-                <button 
-                  onClick={() => handleJoinFamily('DOR-1234')} 
-                  className="text-[#E85D3F] hover:underline font-medium"
+        <div className="mt-10">
+          {mode === "choose" && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[
+                { key: "create" as const, icon: Home, title: "Start a new family", body: "You'll get an invite code to share with parents and siblings." },
+                { key: "join" as const, icon: KeyRound, title: "Join with an invite code", body: "Someone already set up your family? Enter their code." },
+              ].map((o) => (
+                <button
+                  key={o.key}
+                  onClick={() => {
+                    setMode(o.key);
+                    setError(null);
+                  }}
+                  className="group rounded-[2rem] border border-linen bg-white p-7 text-left shadow-card transition hover:-translate-y-0.5 hover:border-terra/50 hover:shadow-lift"
                 >
-                  Use Demo: DOR-1234
+                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-terra-soft text-terra-deep">
+                    <o.icon className="h-6 w-6" aria-hidden />
+                  </span>
+                  <span className="mt-5 block font-display text-2xl font-semibold text-ink">{o.title}</span>
+                  <span className="mt-1 block text-stone">{o.body}</span>
+                  <span className="mt-5 inline-flex items-center gap-1 font-semibold text-terra group-hover:gap-2">
+                    Continue <ArrowRight className="h-4 w-4 transition-all" aria-hidden />
+                  </span>
                 </button>
-                <button 
-                  onClick={() => { setError(''); setMode('select'); }} 
-                  className="hover:text-[#2D2D2D] flex items-center gap-1 font-medium"
-                >
-                  <ArrowLeft className="w-3 h-3" /> Back
-                </button>
+              ))}
+            </div>
+          )}
+
+          {mode === "create" && (
+            <Card className="p-7">
+              <form onSubmit={create} className="space-y-5" noValidate>
+                <Field label="Family name">{(id) => <input id={id} className={cx(inputClass, "text-lg")} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
+                <Field label="Parents' city (optional)" hint="Helps DOR show local hospitals and helpers">
+                  {(id) => <input id={id} className={inputClass} value={city} onChange={(e) => setCity(e.target.value)} placeholder="Bhubaneswar, Odisha" />}
+                </Field>
+                {error && <ErrorState message={error} compact />}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <Button type="button" variant="ghost" onClick={() => setMode("choose")}>
+                    <ArrowLeft className="h-4 w-4" aria-hidden /> Back
+                  </Button>
+                  <Button type="submit" size="lg" loading={loading}>
+                    Create family
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+
+          {mode === "join" && (
+            <Card className="p-7">
+              <form onSubmit={join} className="space-y-5" noValidate>
+                <Field label="Invite code" hint="It looks like DOR-7KQ2M9. Ask the family member who set up DOR.">
+                  {(id) => (
+                    <input
+                      id={id}
+                      className={cx(inputClass, "text-center font-display text-2xl font-semibold uppercase tracking-[0.25em]")}
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.toUpperCase())}
+                      placeholder="DOR-XXXXXX"
+                      autoCapitalize="characters"
+                      autoFocus
+                      maxLength={20}
+                    />
+                  )}
+                </Field>
+                {error && <ErrorState message={error} compact />}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <Button type="button" variant="ghost" onClick={() => setMode("choose")}>
+                    <ArrowLeft className="h-4 w-4" aria-hidden /> Back
+                  </Button>
+                  <Button type="submit" size="lg" loading={loading}>
+                    <Users className="h-5 w-5" aria-hidden /> Join family
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+
+          {mode === "created" && created && (
+            <Card className="overflow-hidden">
+              <div className="bg-gradient-to-br from-terra to-terra-deep px-7 py-7 text-white">
+                <p className="flex items-center gap-2 text-white/80">
+                  <Check className="h-4 w-4" aria-hidden /> {created.family_name} created
+                </p>
+                <p className="mt-4 text-sm uppercase tracking-wider text-white/70">Invite code</p>
+                <p className="font-display text-5xl font-semibold tracking-[0.15em]" data-testid="invite-code">
+                  {created.invite_code}
+                </p>
               </div>
-            </div>
-          </div>
-        )}
-
-        {mode === 'success' && (
-          <div className="space-y-6 text-center">
-            <div className="w-16 h-16 bg-[#ECFDF5] text-[#059669] rounded-2xl flex items-center justify-center mx-auto mb-2 text-2xl font-bold">
-              ✓
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-2xl font-bold text-[#1A1A1A]">Family Connected!</h2>
-              <p className="text-sm text-[#8C857B]">Share this invite code with parents or siblings so they can connect.</p>
-            </div>
-            
-            <div className="bg-[#FAFAF9] border border-[#E6E2D6] rounded-2xl p-5 my-4 flex items-center justify-between">
-              <span className="text-2xl font-mono font-extrabold text-[#E85D3F] tracking-widest">{generatedCode}</span>
-              <button 
-                onClick={handleCopyCode}
-                className="px-3 py-1.5 rounded-lg border border-[#E6E2D6] hover:bg-white text-xs font-semibold flex items-center gap-1 text-[#2D2D2D] transition-colors"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? "Copied" : "Copy"}
-              </button>
-            </div>
-
-            <Button 
-              onClick={() => router.push('/dashboard')}
-              className="w-full bg-[#2D2D2D] hover:bg-[#1A1A1A] text-white py-6 rounded-xl font-semibold text-base shadow-sm flex items-center justify-center gap-2"
-            >
-              Enter Family Dashboard <ArrowRight className="w-4 h-4" />
-            </Button>
-          </div>
-        )}
-
-      </div>
-    </div>
+              <div className="flex flex-wrap gap-3 px-7 py-6">
+                <Button
+                  variant="secondary"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(created.invite_code).catch(() => undefined);
+                    toast("Invite code copied");
+                  }}
+                >
+                  <Copy className="h-4 w-4" aria-hidden /> Copy code
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={async () => {
+                    if (navigator.share) await navigator.share({ title: "Join our family on DOR", text: inviteText }).catch(() => undefined);
+                    else {
+                      await navigator.clipboard.writeText(inviteText).catch(() => undefined);
+                      toast("Invitation copied — paste it into WhatsApp or SMS");
+                    }
+                  }}
+                >
+                  <Share2 className="h-4 w-4" aria-hidden /> Share invitation
+                </Button>
+                <Button className="ml-auto" size="lg" onClick={() => finish(created.family_id)}>
+                  Continue <ArrowRight className="h-5 w-5" aria-hidden />
+                </Button>
+              </div>
+            </Card>
+          )}
+        </div>
+      </section>
+    </main>
   );
 }

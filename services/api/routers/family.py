@@ -1,14 +1,18 @@
+import datetime
 import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 import auth
 import domain
 import events
+import activity
 import models
 import schemas
+import vitals
 from config import settings
 from database import get_db
 from deps import FamilyContext, family_ctx, has_module_access
@@ -114,29 +118,59 @@ def get_members(ctx: FamilyContext = Depends(family_ctx)):
 def get_pulse(ctx: FamilyContext = Depends(family_ctx)):
     pulse = domain.compute_pulse(ctx.db, ctx.family_id)
     # Respect parent-controlled privacy without breaking the dashboard layout
-    if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.MEDICATIONS):
+    can_meds = has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.MEDICATIONS)
+    can_health = has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.HEALTH)
+    can_home = has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.FINANCIAL)
+    if not can_meds:
         pulse.medication = "Private"
         pulse.medication_detail = "Sharing paused by parent"
-    if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.HEALTH):
+        if pulse.needs_attention and pulse.needs_attention.get("type") in ("MEDICATION", "REFILL"):
+            pulse.needs_attention = None
+    if not can_health:
         pulse.appointments = "Private"
         pulse.appointment_detail = "Sharing paused by parent"
-    return pulse
+    if not can_home:
+        pulse.home = "Private"
+        pulse.home_detail = "Sharing paused by parent"
+        if pulse.needs_attention and pulse.needs_attention.get("type") == "HOME":
+            pulse.needs_attention = None
+    # Soft "active today": no location, no durations, just whether a parent interacted with DOR today.
+    if can_meds or can_health or can_home:
+        pulse.activity = activity.summary(ctx.db, ctx.family_id)
+    if can_health:
+        pulse.vitals_alerts = vitals.summarise(ctx.db, ctx.family_id)["alerts"]
+    return domain.compose_story(ctx.db, ctx.family_id, ctx.user, pulse, can_meds, can_health, can_home)
 
 
 @router.get("/family/{family_id}/timeline", response_model=List[schemas.TimelineEventResponse])
 def get_timeline(
     event_type: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=100),
+    before: Optional[datetime.datetime] = Query(None, description="Cursor: only events older than this timestamp"),
+    before_id: Optional[str] = Query(None, description="Tie-breaker for events sharing the cursor timestamp"),
     ctx: FamilyContext = Depends(family_ctx),
 ):
     query = ctx.db.query(models.TimelineEvent).filter(models.TimelineEvent.family_id == ctx.family_id)
+    if before is not None:
+        cursor = before.astimezone(datetime.timezone.utc).replace(tzinfo=None) if before.tzinfo else before
+        if before_id:
+            query = query.filter(
+                or_(
+                    models.TimelineEvent.timestamp < cursor,
+                    and_(models.TimelineEvent.timestamp == cursor, models.TimelineEvent.id < before_id),
+                )
+            )
+        else:
+            query = query.filter(models.TimelineEvent.timestamp < cursor)
     if event_type:
         query = query.filter(models.TimelineEvent.event_type == event_type.upper())
     if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.MEDICATIONS):
         query = query.filter(models.TimelineEvent.event_type != "MEDICATION")
     if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.LOCATION):
         query = query.filter(models.TimelineEvent.event_type != "LOCATION")
-    return query.order_by(models.TimelineEvent.timestamp.desc()).limit(limit).all()
+    if not has_module_access(ctx.db, ctx.family_id, ctx.user, models.PermissionModule.HEALTH):
+        query = query.filter(models.TimelineEvent.event_type != "HEALTH")
+    return query.order_by(models.TimelineEvent.timestamp.desc(), models.TimelineEvent.id.desc()).limit(limit).all()
 
 
 @router.post("/family/{family_id}/timeline", response_model=schemas.TimelineEventResponse)
@@ -160,7 +194,9 @@ def _timeline_checkin(ctx: FamilyContext, req: schemas.TimelineEventCreate) -> m
 @router.post("/family/{family_id}/checkins", response_model=schemas.TimelineEventResponse)
 def create_checkin(req: schemas.CheckInRequest, ctx: FamilyContext = Depends(family_ctx)):
     """One-tap 'I'm okay' wellbeing check-in (mobile and dashboard)."""
-    return domain.record_checkin(ctx.db, ctx.family_id, ctx.user, req.mood, req.note)
+    result = domain.record_checkin(ctx.db, ctx.family_id, ctx.user, req.mood, req.note)
+    activity.touch(ctx.db, ctx.family_id, ctx.user, "Checked in")
+    return result
 
 
 # ─── Briefing & notifications ────────────────────────────────────

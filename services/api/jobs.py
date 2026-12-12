@@ -32,7 +32,7 @@ logger = logging.getLogger("dor.jobs")
 
 REMINDER_LEAD_MINUTES = 15
 CHILD_ALERT_AFTER_MINUTES = 45
-AUTO_MISS_AFTER_MINUTES = 180
+AUTO_MISS_AFTER_MINUTES = int(domain.UNCONFIRMED_IS_MISSED_AFTER.total_seconds() // 60)
 BACKFILL_LIMIT_MINUTES = 240
 
 
@@ -238,7 +238,7 @@ def generate_daily_briefing(
         db.query(models.ServiceRequest)
         .filter(
             models.ServiceRequest.family_id == family_id,
-            models.ServiceRequest.status.in_([models.ServiceStatus.PENDING.value, models.ServiceStatus.IN_PROGRESS.value]),
+            models.ServiceRequest.status.in_(models.SERVICE_OPEN_STATUSES),
         )
         .all()
     )

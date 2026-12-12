@@ -36,6 +36,8 @@ class ChatResult:
     context: Dict[str, Any] = field(default_factory=dict)
     provider: str = "local"
     session_id: str = ""
+    pending: List[models.AIPendingAction] = field(default_factory=list)
+    sources: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # ─── Prompt ──────────────────────────────────────────────────────
@@ -62,6 +64,11 @@ def build_system_prompt(db: Session, family_id: str, user: Optional[models.User]
         "- Never guess family data. Use the tools to read medicines, appointments, pulse and documents, and to act.\n"
         "- When the user says they took/skipped a medicine, call log_medication_dose. When they ask to book a "
         "visit, call schedule_appointment.\n"
+        "- Actions that change family records (doses, bookings, SOS, service requests) are only PROPOSED by the tools. "
+        "Tell the user what you are ready to do and ask them to tap Confirm. Never say it is done before confirmation.\n"
+        "- For emergencies, also tell them to call 112 if anyone's life is in danger. DOR does not call ambulances.\n"
+        "- When you use document search, mention the document title you relied on. If the answer is not in the "
+        "family's data, say you don't know rather than guessing.\n"
         "- Call trigger_emergency_sos ONLY for a genuine emergency (fall, severe pain, chest pain, breathing "
         "trouble, explicit request for urgent help). Never for casual uses of the word 'help'.\n"
         "- You are not a doctor: do not diagnose or change doses; suggest contacting the doctor when unsure.\n"
@@ -190,14 +197,27 @@ _DOC_WORDS = re.compile(r"\b(report|reports|document|documents|lab|test results?
 _BILL_WORDS = re.compile(r"\b(bill|bills|bijli|electricity|payment|plumber|plumbing|grocery)\b", re.I)
 _PULSE_WORDS = re.compile(r"\b(pulse|status|how is|how are things|sab theek|kaisa hai|kaisi hai|update|summary)\b", re.I)
 _FINE_WORDS = re.compile(r"\b(i am fine|i'm fine|i am good|i'm good|main theek|mai theek|sab theek hai|feeling good|feeling great)\b", re.I)
+_MSG_WORDS = re.compile(r"\b(message|messages|msg|sandesh|voice note|texted)\b", re.I)
+_REQUEST_VERB = re.compile(r"\b(need|want|send|book|arrange|call|get|order|chahiye|bulao|bula do|bhejo|bhej do|mangwa|mangao)\b", re.I)
+_SERVICE_KEYWORDS = [
+    (re.compile(r"\b(plumber|plumbing|tap|leak|nal|pipe)\b", re.I), "PLUMBING"),
+    (re.compile(r"\b(electrician|wiring|switch|fan|light|bijli wala)\b", re.I), "ELECTRICIAN"),
+    (re.compile(r"\b(fridge|ac|washing machine|geyser|tv|appliance|repair)\b", re.I), "APPLIANCE_REPAIR"),
+    (re.compile(r"\b(pharmacy|medicine delivery|dawai mangwa|chemist)\b", re.I), "MEDICINE_DELIVERY"),
+    (re.compile(r"\b(grocery|groceries|ration|sabzi|kirana)\b", re.I), "GROCERY"),
+    (re.compile(r"\b(taxi|cab|car|ride|driver|auto|transport|gaadi)\b", re.I), "TRANSPORT"),
+]
 _GREETING = re.compile(r"\b(namaste|namaskar|hello|hi|hey|good morning|good evening|good afternoon)\b", re.I)
-_STOP = {"the", "and", "for", "what", "when", "which", "show", "tell", "about", "mom", "dad", "mera", "meri", "kya", "hai", "report", "document", "reports", "documents"}
+_STOP = {"the", "and", "for", "what", "when", "which", "show", "tell", "about", "mom", "dad", "mera", "meri", "kya", "hai", "report", "document", "reports", "documents", "say", "says", "does", "prescription", "mein", "likha", "written", "my"}
 
 
 def detect_language(message: str, hint: Optional[str]) -> str:
+    """Reply in the language the person actually used; fall back to their preference only for very short input."""
     h = (hint or "").lower()
     if _DEVANAGARI.search(message) or _HINGLISH.search(message):
         return "hi"
+    if len(re.findall(r"[A-Za-z]{2,}", message)) >= 3:
+        return "en"
     if h.startswith("hi"):
         return "hi"
     return "en"
@@ -238,6 +258,15 @@ class LocalEngine:
             return self._log_dose(mentioned, meds)
         if mentioned or _MED_WORDS.search(low):
             return self._medication_info(mentioned, meds, is_question)
+        service = next((t for rx, t in _SERVICE_KEYWORDS if rx.search(low)), None)
+        if service and _REQUEST_VERB.search(low) and not is_question:
+            return self._request_service(service, msg)
+        if (service or re.search(r"\b(request|requests|help request)\b", low)) and is_question:
+            return self._service_status(service)
+        if _DOC_WORDS.search(low) and not _MSG_WORDS.search(low):
+            return self._documents(msg)
+        if _MSG_WORDS.search(low):
+            return self._messages()
         if _APPT_WORDS.search(low):
             return self._appointments()
         if _BILL_WORDS.search(low):
@@ -271,10 +300,12 @@ class LocalEngine:
     def _emergency(self, message: str) -> str:
         result = run_tool(self.ctx, "trigger_emergency_sos", {"reason": f"Voice request: {message[:200]}"})
         if result.get("error"):
-            return self.t("Maaf kijiye, SOS bhejne mein dikkat hui. Kripya turant 112 par call karein.", "Sorry, the SOS could not be sent. Please call 112 immediately.")
+            return self.t("Maaf kijiye, SOS taiyaar nahi ho paya. Kripya turant 112 par call karein.", "Sorry, I couldn't prepare the SOS. Please call 112 immediately.")
         return self.t(
-            "Ghabraiye mat! Maine turant family aur emergency contacts ko SOS alert bhej diya hai. Madad pahunch rahi hai.",
-            "Don't worry. I've sent an SOS to your family and emergency contacts right now. Help is on the way. If it is life-threatening, call 112.",
+            "Ghabraiye mat. Neeche 'Send SOS' dabaiye, main turant family aur bharosemand logon ko bata dunga. "
+            "Agar jaan ka khatra hai to abhi 112 par call karein.",
+            "Stay calm. Tap 'Send SOS' below and I will alert your family and trusted contacts right away. "
+            "If anyone's life is in danger, call 112 now.",
         )
 
     def _log_dose(self, mentioned: Optional[models.Medication], meds: List[models.Medication]) -> str:
@@ -289,12 +320,12 @@ class LocalEngine:
             return self.t(f"Record nahi ho paya: {result['error']}", f"I couldn't record that: {result['error']}")
         if self.speaker_is_parent:
             return self.t(
-                f"Bahut achha {self.you}! Maine note kar liya hai ki aapne {target.name} le li hai. Family ko bhi update bhej diya hai.",
-                f"Well done {self.you}! I've noted that you took {target.name} and let your family know.",
+                f"Bahut achha {self.you}! Kya main {target.name} ko 'li gayi' mark kar doon? Confirm dabaiye, family ko bhi bata dunga.",
+                f"Well done {self.you}! Shall I mark {target.name} as taken? Tap Confirm and I'll let your family know.",
             )
         return self.t(
-            f"Theek hai, {self.parent_name} ji ki {target.name} ki dose TAKEN record kar di hai.",
-            f"Done. I recorded {self.parent_name}'s {target.name} dose as taken.",
+            f"Kya {self.parent_name} ji ki {target.name} ki dose 'li gayi' record karun? Confirm dabaiye.",
+            f"Shall I record {self.parent_name}'s {target.name} dose as taken? Tap Confirm to save it.",
         )
 
     def _medication_info(self, mentioned: Optional[models.Medication], meds: List[models.Medication], is_question: bool) -> str:
@@ -317,6 +348,22 @@ class LocalEngine:
                     f"{mentioned.name} has not been recorded yet today. {item['stock_remaining']} tablets are left.",
                 )
         listing = ", ".join(f"{i['name']} ({i['schedule']})" for i in items)
+        slots = domain.todays_dose_slots(self.db, self.fid)
+        nxt = next((x for x in slots if x.status in ("DUE", "UPCOMING")), None)
+        if nxt and self.speaker_is_parent:
+            when = format_local(nxt.scheduled_time)
+            done = [x.medication_name for x in slots if x.status == "TAKEN"]
+            extra_hi = f" Aaj aap {', '.join(done)} le chuki hain." if done else ""
+            extra_en = f" You've already taken {', '.join(done)} today." if done else ""
+            if nxt.status == "DUE":
+                return self.t(
+                    f"{self.you}, abhi {nxt.medication_name} ({nxt.dosage}) lene ka samay hai \u2014 {nxt.instructions or ''}.{extra_hi}".replace(" \u2014 .", "."),
+                    f"{self.you}, it's time for {nxt.medication_name} ({nxt.dosage}) \u2014 {nxt.instructions or ''}.{extra_en}".replace(" \u2014 .", "."),
+                )
+            return self.t(
+                f"{self.you}, agli dawai {nxt.medication_name} ({nxt.dosage}) {when} par hai.{extra_hi}",
+                f"{self.you}, your next medicine is {nxt.medication_name} ({nxt.dosage}) at {when}.{extra_en}",
+            )
         if self.speaker_is_parent:
             return self.t(f"{self.you}, aapki dawaaiyan hain: {listing}. Kripya samay par lein.", f"{self.you}, your medicines are: {listing}. Please take them on time.")
         return self.t(
@@ -358,14 +405,90 @@ class LocalEngine:
 
     def _documents(self, message: str) -> str:
         query = " ".join(w for w in re.findall(r"[A-Za-z0-9\u0900-\u097f]{3,}", message.lower()) if w not in _STOP)
-        result = run_tool(self.ctx, "search_documents", {"query": query})
+        search = query or " ".join(re.findall(r"prescription|report|discharge|insurance|bill|lab|scan", message.lower())) or message
+        result = run_tool(self.ctx, "search_documents", {"query": search})
         if result.get("error"):
             return result["error"]
         hits = result["results"]
         if not hits:
             return self.t("Mujhe is baare mein koi document nahi mila. Aap Document Vault mein naya upload kar sakte hain.", "I couldn't find a matching document. You can upload one in the Document Vault.")
         h = hits[0]
-        return self.t(f"Mujhe '{h['title']}' mila: {h['snippet']}", f"I found '{h['title']}': {h['snippet']}")
+        quote = self._best_lines(query)
+        if quote:
+            h = {**h, "snippet": quote}
+        return self.t(
+            f"'{h['title']}' mein likha hai: \u201c{h['snippet']}\u201d. Doctor se poochhe bina dawai mein badlaav na karein.",
+            f"From '{h['title']}': \u201c{h['snippet']}\u201d. Please check with the doctor before changing any medicine.",
+        )
+
+    def _request_service(self, service_type: str, message: str) -> str:
+        result = run_tool(self.ctx, "create_service_request", {"service_type": service_type, "description": message[:300]})
+        if result.get("error"):
+            return self.t(f"Request taiyaar nahi ho payi: {result['error']}", f"I couldn't prepare that request: {result['error']}")
+        label = service_type.replace("_", " ").lower()
+        return self.t(
+            f"Main {label} ke liye request bana sakta hoon aur family ko bata dunga. Confirm dabaiye.",
+            f"I can request {label} help and let your family know. Tap Confirm to send it.",
+        )
+
+    def _best_lines(self, query: str) -> Optional[str]:
+        """Quote the most relevant lines of the top source, or summarise its extracted fields."""
+        if not self.ctx.sources:
+            return None
+        doc = self.db.query(models.Document).filter(models.Document.id == self.ctx.sources[0]["document_id"]).first()
+        if not doc:
+            return None
+        terms = {w for w in re.findall(r"[a-z0-9\u0900-\u097f]{3,}", query.lower()) if w not in _STOP}
+        lines = [ln.strip() for ln in (doc.ocr_text or "").splitlines() if ln.strip()]
+        scored = sorted(((sum(t in ln.lower() for t in terms), i, ln) for i, ln in enumerate(lines)), key=lambda x: (-x[0], x[1]))
+        picked = [ln for score, _, ln in scored[:2] if score > 0]
+        if picked:
+            return " \u2022 ".join(picked)
+        ent = doc.extracted_entities or {}
+        parts = []
+        if ent.get("doctor"):
+            parts.append(ent["doctor"])
+        if ent.get("diagnosis"):
+            parts.append(f"Diagnosis: {ent['diagnosis']}")
+        meds = [m.get("name") for m in ent.get("medications") or [] if m.get("name")]
+        if meds:
+            parts.append("Medicines: " + ", ".join(meds))
+        if ent.get("doctor_notes"):
+            parts.append(ent["doctor_notes"])
+        return " \u2022 ".join(parts) or None
+
+    def _service_status(self, service_type: Optional[str]) -> str:
+        if not domain_has_access(self.ctx, models.PermissionModule.FINANCIAL):
+            return self.t("Yeh jaankari abhi share nahi ki gayi hai.", "That information isn't shared with you right now.")
+        query = self.db.query(models.ServiceRequest).filter(models.ServiceRequest.family_id == self.fid)
+        if service_type:
+            query = query.filter(models.ServiceRequest.service_type == service_type)
+        row = query.order_by(models.ServiceRequest.created_at.desc()).first()
+        if not row:
+            return self.t("Is tarah ki koi request nahi mili.", "I couldn't find a request like that.")
+        state = {
+            "PENDING": ("abhi provider ka intezaar hai", "is still waiting for a provider"),
+            "ASSIGNED": (f"{row.provider_name} ne accept kar liya hai", f"has been accepted by {row.provider_name}"),
+            "IN_PROGRESS": (f"{row.provider_name} kaam kar rahe hain", f"is in progress with {row.provider_name}"),
+            "COMPLETED": ("provider ke hisaab se ho gaya hai, kripya confirm karein", "is reported done by the provider \u2014 please confirm it"),
+            "CONFIRMED": ("poora ho gaya aur confirm ho chuka hai", "is done and confirmed"),
+            "CANCELLED": ("cancel ho chuki hai", "was cancelled"),
+            "PAID": ("ka bhugtan ho gaya hai", "has been paid"),
+        }.get(row.status, (row.status.lower(), row.status.lower()))
+        return self.t(f"'{row.title}' {state[0]}.", f"'{row.title}' {state[1]}.")
+
+    def _messages(self) -> str:
+        query = self.db.query(models.FamilyMessage).filter(models.FamilyMessage.family_id == self.fid)
+        if self.user:
+            query = query.filter(models.FamilyMessage.sender_id != self.user.id)
+        msg = query.order_by(models.FamilyMessage.created_at.desc()).first()
+        if not msg:
+            return self.t("Abhi tak koi naya sandesh nahi aaya hai.", "There are no messages from the family yet.")
+        sender = msg.sender.name.split()[0] if msg.sender else self.t("Parivar", "Family")
+        when = format_local(msg.created_at, "%d %b, %I:%M %p")
+        if msg.message_type == models.MessageType.AUDIO.value:
+            return self.t(f"{sender} ne {when} par ek voice note bheja hai. Messages mein sun sakte hain.", f"{sender} sent a voice note at {when}. You can play it in Messages.")
+        return self.t(f"{sender} ka sandesh ({when}): \u201c{msg.content}\u201d", f"{sender} wrote at {when}: \u201c{msg.content}\u201d")
 
     def _check_in(self) -> str:
         run_tool(self.ctx, "record_check_in", {"mood": "GOOD"})
@@ -380,6 +503,12 @@ class LocalEngine:
         if p.needs_attention:
             text += " " + self.t("Dhyan dene layak: ", "Needs attention: ") + p.needs_attention["title"] + "."
         return text
+
+
+def domain_has_access(ctx: ToolContext, module: models.PermissionModule) -> bool:
+    from deps import has_module_access
+
+    return has_module_access(ctx.db, ctx.family_id, ctx.user, module)
 
 
 # ─── Orchestration ───────────────────────────────────────────────
@@ -431,6 +560,7 @@ class AIEngine:
                 logger.warning("LLM provider %s failed (%s); falling back to local engine", provider, exc)
                 db.rollback()
                 ctx.actions.clear()
+                ctx.sources.clear()
 
         if text is None:
             text = LocalEngine(ctx, detect_language(message, language)).respond(message)
@@ -441,7 +571,7 @@ class AIEngine:
 
         sos_active = (
             db.query(models.SOSAlert)
-            .filter(models.SOSAlert.family_id == family_id, models.SOSAlert.status == models.SOSStatus.ACTIVE.value)
+            .filter(models.SOSAlert.family_id == family_id, models.SOSAlert.status.in_(models.SOS_OPEN_STATUSES))
             .first()
             is not None
         )
@@ -454,7 +584,7 @@ class AIEngine:
             "documents": db.query(models.Document).filter(models.Document.family_id == family_id).count(),
             "memory_turns": len(history),
         }
-        return ChatResult(text, list(ctx.actions), context, used, session)
+        return ChatResult(text, list(ctx.actions), context, used, session, list(ctx.pending), list(ctx.sources))
 
 
 engine = AIEngine()

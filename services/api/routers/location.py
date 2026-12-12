@@ -74,6 +74,7 @@ def _to_response(parent: models.User, profile: Optional[models.ParentProfile]) -
             home_lng=profile.home_lng,
             radius_meters=profile.radius_meters,
         ),
+        sharing_enabled=bool(profile.share_location),
     )
 
 
@@ -88,6 +89,9 @@ def update_location(req: schemas.LocationUpdate, ctx: FamilyContext = Depends(fa
         parent = _pick_parent(ctx.db, ctx.family_id, req.parent_id)
 
     profile = _profile_for(ctx.db, ctx.family_id, parent, create=True)
+    if profile.share_location is False:
+        raise HTTPException(status_code=409, detail="Location sharing is turned off. Turn it on in Display & language to share again.")
+    profile.share_location = True
     profile.current_lat = req.latitude
     profile.current_lng = req.longitude
     profile.accuracy_m = req.accuracy_m
